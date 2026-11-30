@@ -33,6 +33,19 @@ def default_ability_root():
     return ROOT / 'target/ability-checkouts' / APPLICATION_ABILITY_REVISION
 
 
+def harmonyos_package_dir(harmonyos_root):
+    """Locate the crate root inside a nsh-platform-harmonyos checkout (root in 0.7+, crates/ in 0.6)."""
+    legacy = harmonyos_root / 'crates/nsh-platform-harmonyos'
+    if legacy.is_dir():
+        return legacy
+    return harmonyos_root
+
+
+def harmonyos_sdk_subdir(harmonyos_root):
+    """Return the relative SDK source directory inside a nsh-platform-harmonyos checkout."""
+    return 'crates/nsh-platform-harmonyos' if (harmonyos_root / 'crates/nsh-platform-harmonyos').is_dir() else '.'
+
+
 def ability_metadata(nsh):
     result = subprocess.run(['cargo', 'metadata', '--locked', '--offline', '--filter-platform',
                              'aarch64-unknown-linux-ohos', '--format-version', '1',
@@ -144,9 +157,7 @@ def resolve_inputs():
             generated = {'target', 'dist', 'build', 'oh_modules', 'node_modules', '.hvigor', '.cxx', '.nsh', '__pycache__'}
             for directory, children, names in os.walk(port):
                 current = Path(directory)
-                if current in (port, port / 'arkts'):
-                    children[:] = [name for name in children if name not in generated]
-                children[:] = [name for name in children if name != '.git']
+                children[:] = [name for name in children if name not in generated and name != '.git']
                 files.extend(current / name for name in names if name != '.DS_Store')
             sdk_digest = hashlib.sha256(b'Paws-NSH-OHOS-source-v1\0')
             ignored = set(subprocess.check_output([*git, 'ls-files', '-z', '--others', '--ignored',
@@ -171,7 +182,7 @@ def resolve_inputs():
     nsh_subdir = None if harmonyos else 'crates/nsh-platform-ohos'
     nsh_identity = identity(nsh, sdk_subdir=nsh_subdir)
     ability_identity = identity(ability, cargo_checkout=bool(git_source))
-    harmonyos_identity = identity(harmonyos, sdk_subdir='crates/nsh-platform-harmonyos') if harmonyos else None
+    harmonyos_identity = identity(harmonyos, sdk_subdir=harmonyos_sdk_subdir(harmonyos)) if harmonyos else None
     revision_owner = harmonyos_identity if harmonyos_identity is not None else nsh_identity
     result = {
         'nshRoot': str(nsh),
