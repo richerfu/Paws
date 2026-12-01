@@ -182,6 +182,40 @@ class SourceIdentityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'worktree content changed'):
                 verify_source_identity(before, after)
 
+    def test_harmonyos_root_package_layout_is_fingerprinted_independently(self):
+        hm = self.nsh.parent / 'harmonyos-v07'
+        hm.mkdir()
+        self.git(hm, 'init', '-q')
+        self.git(hm, 'config', 'user.name', 'Build test')
+        self.git(hm, 'config', 'user.email', 'build@example.invalid')
+        self.git(hm, 'config', 'commit.gpgsign', 'false')
+        self.git(hm, 'config', 'core.hooksPath', '/dev/null')
+        (hm / 'Cargo.toml').write_text('[package]\nname = "nsh-platform-harmonyos"\n')
+        (hm / 'src').mkdir()
+        (hm / 'src/lib.rs').write_text('pub fn init() {}\n')
+        (hm / 'arkts').mkdir()
+        (hm / 'arkts/oh-package.json5').write_text('{"name": "@nsh/harmonyos"}\n')
+        self.git(hm, 'add', '.')
+        self.git(hm, 'commit', '-qm', 'initial harmonyos 0.7')
+        (hm / '.git/info/exclude').write_text('**/oh_modules/\n/target/\n')
+        (self.nsh / 'Cargo.toml').write_text('[workspace]\n')
+        with patch.dict(os.environ, {'NSH_HARMONYOS_ROOT': str(hm)}):
+            before = resolve_inputs()
+            self.assertEqual(before['hostModel'], 'native-ui-context')
+            self.assertEqual(before['harmonyosRoot'], str(hm.resolve()))
+            self.assertEqual(before['harmonyos']['sdkSourceFileCount'], 3)
+            (hm / 'arkts/oh_modules').mkdir(parents=True)
+            (hm / 'arkts/oh_modules/ignored.ts').write_text('generated\n')
+            (hm / 'target').mkdir()
+            (hm / 'target/ignored.o').write_text('generated\n')
+            self.assertEqual(resolve_inputs()['harmonyos']['worktreeSha256'], before['harmonyos']['worktreeSha256'])
+            (hm / 'src/lib.rs').write_text('pub fn init() { let _ = 1; }\n')
+            after = resolve_inputs()
+            self.assertNotEqual(before['harmonyos']['sdkSourceSha256'], after['harmonyos']['sdkSourceSha256'])
+            self.assertNotEqual(before['harmonyos']['worktreeSha256'], after['harmonyos']['worktreeSha256'])
+            with self.assertRaisesRegex(ValueError, 'worktree content changed'):
+                verify_source_identity(before, after)
+
 
 if __name__ == '__main__':
     unittest.main()

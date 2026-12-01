@@ -103,7 +103,7 @@ const EXIT_LOCATION_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const EXIT_LOCATION_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const RUNTIME_UI_CACHE_FILE: &str = "runtime/ui-cache.json";
 const RUNTIME_UI_CACHE_VERSION: u32 = 1;
-const APP_VERSION: &str = "1.3.0";
+const APP_VERSION: &str = "2.0.0";
 const MEOW_RS_VERSION: &str = paws_engine_meow::VERSION;
 // Versions of the source revisions pinned by scripts/build-*-ohos.sh.
 const MIHOMO_VERSION: &str = "1.10.0";

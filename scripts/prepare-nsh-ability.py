@@ -6,14 +6,14 @@ import json
 import subprocess
 from pathlib import Path
 import shutil
-from nsh_build_inputs import resolve_inputs
+from nsh_build_inputs import harmonyos_package_dir, resolve_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
 inputs = resolve_inputs()
 source = Path(inputs['abilityRoot'])
 harmonyos_root = Path(inputs['harmonyosRoot']) if 'harmonyosRoot' in inputs else Path(inputs['nshRoot'])
 nsh_arkts = (
-    harmonyos_root / 'crates/nsh-platform-harmonyos/arkts'
+    harmonyos_package_dir(harmonyos_root) / 'arkts'
     if 'harmonyosRoot' in inputs
     else harmonyos_root / 'crates/nsh-platform-ohos/arkts'
 )

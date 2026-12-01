@@ -169,6 +169,45 @@ class BuildSourceTests(unittest.TestCase):
         with patch.object(module.shutil, 'copytree', copying), self.assertRaisesRegex(ValueError, 'changed during staging'):
             module.BuildSource().prepare()
 
+    def test_harmonyos_root_package_layout_stages_and_detects_tampering(self):
+        hm = self.source.parent / 'harmonyos'
+        hm.mkdir()
+        self.git(hm, 'init', '-q')
+        for key, value in [('user.name', 'Build test'), ('user.email', 'build@example.invalid'),
+                           ('commit.gpgsign', 'false'), ('core.hooksPath', '/dev/null')]:
+            self.git(hm, 'config', key, value)
+        (hm / 'Cargo.toml').write_text(
+            '[package]\nname="nsh-platform-harmonyos"\nversion="0.7.0"\nedition="2024"\n'
+            '[dependencies]\nohos-arkui-binding={path="binding"}\n[workspace]\n'
+        )
+        (hm / 'src').mkdir()
+        (hm / 'src/lib.rs').write_text('pub fn init() {}\n')
+        (hm / 'binding/src').mkdir(parents=True)
+        (hm / 'binding/Cargo.toml').write_text('[package]\nname="ohos-arkui-binding"\nversion="0.6.5"\nedition="2024"\n')
+        (hm / 'binding/src/lib.rs').write_text('')
+        (hm / 'arkts').mkdir()
+        (hm / 'arkts/oh-package.json5').write_text('{"name":"@nsh/harmonyos"}\n')
+        (hm / '.gitignore').write_text('**/oh_modules/\n/target/\n')
+        subprocess.run(['cargo', 'generate-lockfile', '--offline'], cwd=hm, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        self.git(hm, 'add', '.')
+        self.git(hm, 'commit', '-qm', 'harmonyos root fixture')
+        (hm / 'arkts/oh_modules').mkdir(parents=True)
+        (hm / 'arkts/oh_modules/cache.js').write_text('cache')
+        (self.source / 'Cargo.toml').write_text('[workspace]\n')
+        with patch.dict(os.environ, {'NSH_HARMONYOS_ROOT': str(hm)}):
+            stage = module.BuildSource().prepare()
+            self.assertTrue((stage / 'src/lib.rs').is_file())
+            self.assertTrue((stage / 'arkts/oh-package.json5').is_file())
+            self.assertFalse((stage / 'arkts/oh_modules').exists())
+            record = json.loads(stage.with_suffix('.json').read_text())
+            self.assertEqual(record['originalInputs']['harmonyos'], record['preparedInputs']['harmonyos'])
+            with patch.dict(os.environ, {'NSH_HARMONYOS_ROOT': str(stage)}):
+                self.assertEqual(module.BuildSource().prepare(), stage)
+                (stage / 'src/lib.rs').write_text('tampered\n')
+                with self.assertRaisesRegex(ValueError, 'Staged NSH sources changed'):
+                    module.BuildSource().prepare()
+
 
 if __name__ == '__main__':
     unittest.main()
