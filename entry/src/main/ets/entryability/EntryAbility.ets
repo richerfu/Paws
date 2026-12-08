@@ -218,6 +218,7 @@ export default class EntryAbility extends UIAbility {
   public onConfigurationUpdate(newConfig: Configuration): void {
     this.configureNativeLocale(newConfig.language);
     this.configureNativeAppearance(newConfig.colorMode);
+    this.hostServices?.refreshAppearance();
   }
 
   protected async loadWindowStageContent(windowStage: window.WindowStage): Promise<void> {

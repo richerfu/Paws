@@ -21,7 +21,6 @@ libc.workspace = true
 meow-common.workspace = true
 meow-config.workspace = true
 meow-dns.workspace = true
-meow-listener.workspace = true
 meow-proxy.workspace = true
 meow-tunnel.workspace = true
 once_cell.workspace = true

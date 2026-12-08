@@ -57,19 +57,21 @@ class SignExistingTests(unittest.TestCase):
         self.destination = self.dist / 'Paws-release-signed.hap'
         self.destination.write_bytes(b'previous signed artifact; must survive failure')
         self.destination.chmod(0o640)
-        self.bundle = b'mount(PublicSyntheticApp);'
         self.write_hap(self.unsigned)
         shutil.copyfile(self.unsigned, self.entry_unsigned)
         native = self.root / 'synthetic-compiled.so'
         native.write_bytes(fixtures.elf_fixture())
+        nsh_native = self.root / 'synthetic-nsh.so'
+        nsh_native.write_bytes(fixtures.elf_fixture())
         self.previous = {'format': 'TinyPaws-native-build-v1', 'hapBuildMode': 'release',
             'nativeProfile': 'release', 'builtAt': '2000-01-01T00:00:00+00:00',
             'buildFingerprint': 'a' * 64, 'sourceRevision': 'b' * 40,
             'sourceStatusSha256': 'c' * 64, 'sourceDirty': True,
-            'nativeLibraries': {'libfixture.so': build.native_library_info(native)},
-            'uiRuntime': {'source': {'sha256': 'd' * 64}, 'bundle': {
-                'hapPath': 'resources/rawfile/paws.bundle.js',
-                'bytes': len(self.bundle), 'sha256': build.hashlib.sha256(self.bundle).hexdigest()}}}
+            'nativeLibraries': {
+                'libfixture.so': build.native_library_info(native),
+                'libnsh_platform_harmonyos.so': build.native_library_info(nsh_native),
+            },
+            'uiRuntime': {'hostModel': 'pure-rust-nsh-0.8', 'pawsUi': {'worktreeSha256': 'd' * 64}}}
         build.attach_hap_provenance(self.previous, self.unsigned)
         self.manifest_path = self.dist / 'Paws-build-manifest.json'
         self.manifest_path.write_text(json.dumps(self.previous, indent=2) + '\n')
@@ -87,7 +89,7 @@ class SignExistingTests(unittest.TestCase):
         members = {
             'module.json': json.dumps({'app': {'debug': False, 'versionCode': 1, 'versionName': 'public.synthetic'}}).encode(),
             'libs/arm64-v8a/libfixture.so': fixtures.elf_fixture(stripped=True, loaded_byte=loaded_byte),
-            'resources/rawfile/paws.bundle.js': self.bundle,
+            'libs/arm64-v8a/libnsh_platform_harmonyos.so': fixtures.elf_fixture(stripped=True, loaded_byte=loaded_byte),
         }
         members.update({f'resources/public-{index:02}.txt': f'public fixture {index}'.encode() for index in range(27)})
         self.assertEqual(len(members), 30)
@@ -212,7 +214,7 @@ class SignExistingTests(unittest.TestCase):
                     path.write_bytes(original)
 
     def test_changed_signer_zip_payload_cannot_publish(self):
-        for member in ('resources/public-00.txt', 'resources/public-26.txt', 'resources/rawfile/paws.bundle.js'):
+        for member in ('resources/public-00.txt', 'resources/public-26.txt', 'libs/arm64-v8a/libnsh_platform_harmonyos.so'):
             with self.subTest(member=member):
                 self.write_hap(self.signed_source, signed=True, changed_member=member)
                 with self.assertRaisesRegex(build.ProvenanceError, 'ZIP payload'):
@@ -227,8 +229,8 @@ class SignExistingTests(unittest.TestCase):
                     changed['nativeLibraries']['libfixture.so']['loadSegmentSha256'] = 'f' * 64
                     reason = 'PT_LOAD'
                 else:
-                    changed['uiRuntime']['bundle']['sha256'] = 'e' * 64
-                    reason = 'NSH bundle'
+                    changed['nativeLibraries']['libnsh_platform_harmonyos.so']['loadSegmentSha256'] = 'e' * 64
+                    reason = 'PT_LOAD'
                 self.manifest_path.write_text(json.dumps(changed))
                 changed_bytes = self.manifest_path.read_bytes()
                 with self.assertRaisesRegex(build.ProvenanceError, reason):

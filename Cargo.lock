@@ -2631,7 +2631,6 @@ dependencies = [
  "meow-common",
  "meow-config",
  "meow-dns",
- "meow-listener",
  "meow-proxy",
  "meow-transport",
  "meow-tunnel",
@@ -2665,7 +2664,6 @@ dependencies = [
  "async-trait",
  "paws_model",
  "serde",
- "serde_json",
  "thiserror 2.0.19",
  "tokio",
 ]
@@ -2744,7 +2742,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "thiserror 2.0.19",
  "url",
 ]
 

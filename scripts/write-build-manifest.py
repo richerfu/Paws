@@ -217,15 +217,10 @@ def attach_hap_provenance(manifest, hap_path, signed_hap_path=None):
                             loadSegmentsMatchCompiledLibrary=True)
         ui_runtime = manifest.get('uiRuntime')
         if ui_runtime is not None:
-            bundle = ui_runtime['bundle']
-            member = members.get(bundle['hapPath'])
-            if member is None or member.file_size > 64 << 20:
-                raise ProvenanceError('HAP NSH bundle is absent or exceeds its bound')
-            with archive.open(member) as stream:
-                packaged_sha, count = stream_sha(stream, 64 << 20)
-            if count != bundle['bytes'] or packaged_sha != bundle['sha256']:
-                raise ProvenanceError('HAP NSH bundle differs from the compiled UI bundle')
-            bundle.update(packagedSha256=packaged_sha, matchesCompiledBundle=True)
+            if 'libnsh_platform_harmonyos.so' not in packaged:
+                raise ProvenanceError('HAP is missing libnsh_platform_harmonyos.so')
+            if 'libnative_ability.so' in packaged or 'resources/rawfile/paws.bundle.js' in members:
+                raise ProvenanceError('HAP contains deprecated JS or ability UI artifacts')
         manifest.update(unsignedHapSha256=sha(hap_path), unsignedHapBytes=hap_path.stat().st_size,
                         unsignedHapVersion=version)
         if signed_hap_path is not None:
@@ -271,15 +266,6 @@ def build_manifest(root, hap_mode, native_profile, environment=None):
     if len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint):
         raise ProvenanceError('PAWS_ENGINE_BUILD_ID must be a lowercase SHA256 build fingerprint')
     libraries = {p.name: native_library_info(p) for p in sorted((root / 'entry/libs' / NATIVE_ABI).glob('*.so'))}
-    # The matching Ability source HAR builds its own small platform bridge.
-    # It is an explicit dependency, separate from the application engine ports.
-    ability_libraries = sorted((root / 'target/ohos/arkts-deps/ability/build').glob('**/libnative_ability.so'))
-    ability_libraries = [path for path in ability_libraries if path.parent.name == NATIVE_ABI]
-    if ability_libraries:
-        fingerprints = [native_library_info(path) for path in ability_libraries]
-        if len({item['loadSegmentSha256'] for item in fingerprints}) != 1:
-            raise ProvenanceError('Ability HAR native outputs disagree')
-        libraries['libnative_ability.so'] = fingerprints[0]
     if not libraries:
         raise ProvenanceError('compiled native library directory is empty')
     raw = environment.get('PAWS_RAW_ENGINE_DIAGNOSTIC') == '1'
@@ -304,31 +290,35 @@ def build_manifest(root, hap_mode, native_profile, environment=None):
     if 'libnsh_platform_harmonyos.so' in libraries or 'libnsh_platform_ohos.so' in libraries:
         try:
             sources = json.loads((root / 'target/ohos/nsh-source-inputs.json').read_text())
-            identity_names = ['nsh', 'ability']
-            if 'harmonyos' in sources:
-                identity_names.append('harmonyos')
-            identities = {name: sources[name] for name in identity_names}
-            for identity in identities.values():
-                if (len(identity['revision']) != 40 or type(identity['dirty']) is not bool
-                        or len(identity['worktreeSha256']) != 64
-                        or any(c not in '0123456789abcdef' for c in identity['revision'] + identity['worktreeSha256'])):
-                    raise ValueError()
-            bundle_path = root / 'entry/src/main/resources/rawfile/paws.bundle.js'
-            cli = sources['cli']
-            if (len(cli['sha256']) != 64 or any(c not in '0123456789abcdef' for c in cli['sha256'])
-                    or not isinstance(cli['path'], str)):
+            if (sources.get('format') != 'Paws-nsh-inputs-v2'
+                    or sources.get('hostModel') != 'pure-rust-nsh-0.8'):
                 raise ValueError()
-            manifest['uiRuntime'] = {**identities, 'cli': cli, 'bundle': {
-                'hapPath': 'resources/rawfile/paws.bundle.js',
-                'bytes': bundle_path.stat().st_size, 'sha256': sha(bundle_path, 64 << 20)}}
-            if 'hostModel' in sources:
-                manifest['uiRuntime']['hostModel'] = sources['hostModel']
-            if 'pathDependencies' in sources:
-                manifest['uiRuntime']['pathDependencies'] = sources['pathDependencies']
+            harmonyos = sources['harmonyos']
+            nsh_core = sources['nshCore']
+            paws_ui = sources['pawsUi']
+            for digest in (
+                harmonyos['manifestSha256'],
+                harmonyos['arktsSha256'],
+                paws_ui['worktreeSha256'],
+                sources['runnerLockSha256'],
+            ):
+                if (not isinstance(digest, str) or len(digest) != 64
+                        or any(c not in '0123456789abcdef' for c in digest)):
+                    raise ValueError()
+            manifest['uiRuntime'] = {
+                'format': sources['format'],
+                'hostModel': sources['hostModel'],
+                'harmonyos': harmonyos,
+                'nshCore': nsh_core,
+                'pawsUi': paws_ui,
+                'runnerManifestSha256': sources.get('runnerManifestSha256'),
+                'runnerLockSha256': sources['runnerLockSha256'],
+                'uiLockSha256': sources.get('uiLockSha256'),
+            }
             arkts_path = root / 'target/ohos/arkts-source-inputs.json'
             if arkts_path.is_file():
                 arkts = json.loads(arkts_path.read_text())
-                if any(arkts.get(name) != identities[name] for name in identity_names):
+                if arkts.get('harmonyos') != harmonyos:
                     raise ValueError('ArkTS HAR sources differ from the compiled NSH source identities')
                 manifest['uiRuntime']['arktsSources'] = {
                     'manifestSha256': sha(arkts_path),
@@ -336,7 +326,7 @@ def build_manifest(root, hap_mode, native_profile, environment=None):
                         ('name', 'version', 'sourceRoot', 'stagedRoot', 'sourceSha256', 'stagedSha256', 'fileCount')}
                         for package in arkts['packages']]}
         except (OSError, ValueError, KeyError, TypeError):
-            raise ProvenanceError('NSH source identities or UI bundle are missing or invalid') from None
+            raise ProvenanceError('NSH pure-Rust source identities are missing or invalid') from None
     return manifest
 
 

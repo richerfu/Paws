@@ -101,8 +101,8 @@ def patch_host(stage, nonce, fixture_host='127.0.0.1', http_port=18746, dns_port
             '    assertEngineParityDebug(this.context.applicationInfo.debug === true);', 'Entry debug gate')
         text = replace_exact(text, 'pawsUi.configureAppHome(`${this.context.filesDir}/paws`);',
             'startEngineParityTrace(this.context.filesDir);\n    pawsUi.configureAppHome(engineParityHome(this.context.filesDir));', 'Entry native home')
-        text = replace_exact(text, 'this.systemExitRecorder.start(this.context.filesDir,',
-            'this.systemExitRecorder.start(engineParityBase(this.context.filesDir),', 'Entry exit recorder')
+        text = replace_exact(text, 'this.systemExitRecorder.start(\n        this.context.filesDir,',
+            'this.systemExitRecorder.start(\n        engineParityBase(this.context.filesDir),', 'Entry exit recorder')
         text = replace_exact(text, '    this.hostServices?.dispose();',
             '    cancelEngineParityNetwork();\n    closeEngineParityTrace();\n    this.hostServices?.dispose();', 'Entry QA diagnostics disposal')
         if ui_error_probe:
@@ -135,16 +135,21 @@ def patch_host(stage, nonce, fixture_host='127.0.0.1', http_port=18746, dns_port
             text = replace_exact(text, f'\ninterface {name} ', f'\nexport interface {name} ',
                                  f'Gateway original nominal type {name}')
         text = replace_exact(text,
-            "      if (!Number.isSafeInteger(request.id) || request.id < 0 || typeof request.command !== 'string') { continue; }",
-            "      if (!Number.isSafeInteger(request.id) || request.id < 0 || typeof request.command !== 'string') { continue; }\n      traceParityReceived(request);",
+            '    const result = await this.executeSurfaceRequest(request, this.surfaceSession, token);',
+            '    traceParityReceived(request);\n    const result = await this.executeSurfaceRequest(request, this.surfaceSession, token);',
             'Gateway accepted request')
-        text = replace_exact(text, "    this.emit('result', result);\n",
-            "    traceParityResult(request, result, queryChars);\n    this.emit('result', result);\n", 'Gateway real result')
-        text = replace_exact(text, '  private emitChanged(change: StateChanged): void {',
-            '  private emitChanged(change: StateChanged): void {\n    traceParityChanged(change);', 'Gateway real observation')
+        text = replace_exact(text,
+            '    return result;\n  }\n\n  private publishPreferences',
+            '    traceParityResult(request, result, queryChars);\n    return result;\n  }\n\n  private publishPreferences',
+            'Gateway real result')
+        text = replace_exact(text,
+            '  private emitChanged(change: StateChanged, token: number = this.surfaceToken): void {',
+            '  private emitChanged(change: StateChanged, token: number = this.surfaceToken): void {\n    traceParityChanged(change);',
+            'Gateway real observation')
         if ui_error_probe:
-            text = replace_exact(text, "    const query = request.command === 'state.query';\n    try {\n",
-                "    const query = request.command === 'state.query';\n    try {\n      throwEngineParityUiError(request);\n",
+            text = replace_exact(text,
+                '    const query = request.command === "state.query";\n    try {\n',
+                '    const query = request.command === "state.query";\n    try {\n      throwEngineParityUiError(request);\n',
                 'Gateway optional one-shot failure inside the real request catch')
             text = "import { throwEngineParityUiError } from '../diagnostics/EngineParityUiError';\n" + text
         return "import { traceParityReceived, traceParityResult, traceParityChanged } from '../diagnostics/EngineParityTrace';\n" + text
@@ -162,8 +167,8 @@ def patch_host(stage, nonce, fixture_host='127.0.0.1', http_port=18746, dns_port
             'debug automation explicit diagnostic probe gate')
     mutate(AUTOMATION, automation, 'optional nonce-gated diagnostics; no automatic query, configuration or VPN mutation')
     mutate(BACKUP, lambda text: replace_exact(text,
-        "const PAWS_BACKUP_ROOT = '/data/storage/el2/base/files/paws';",
-        f"const PAWS_BACKUP_ROOT = '/data/storage/el2/base/files/engine-parity/{nonce}/paws';",
+        'const PAWS_BACKUP_ROOT = "/data/storage/el2/base/files/paws";',
+        f'const PAWS_BACKUP_ROOT = "/data/storage/el2/base/files/engine-parity/{nonce}/paws";',
         'backup log root'), 'backup extension root label isolated; OS backup disabled separately')
     mutate(BACKUP_CONFIG, lambda _: json.dumps({'allowToBackupRestore': False, 'includes': [],
         'excludes': []}, indent=2) + '\n', 'disable OS backup/restore of personal files in QA stage')
@@ -254,39 +259,27 @@ def payload_from_hap(hap, manifest):
                 rawfiles[PurePosixPath(*path.parts[2:]).as_posix()] = archive.read(name)
         if set(libraries) != set(manifest.get('nativeLibraries', {})):
             raise ValueError('Normal HAP native library inventory is incomplete')
-        bundle = rawfiles.get('paws.bundle.js')
-        bundle_proof = manifest.get('uiRuntime', {}).get('bundle', {})
-        if bundle is None or digest(bundle) != bundle_proof.get('packagedSha256') \
-                or bundle_proof.get('matchesCompiledBundle') is not True:
-            raise ValueError('Normal packaged PawsApp bundle proof mismatch')
+        if 'paws.bundle.js' in rawfiles or 'libnative_ability.so' in libraries:
+            raise ValueError('Normal HAP contains deprecated JS or ability UI artifacts')
         if not {'libpaws_ui.so', 'libnsh_platform_harmonyos.so', 'libclash.so', 'libsingbox.so'}.issubset(libraries):
             raise ValueError('Normal HAP is missing an engine or UI runtime library')
         return module['app']['bundleName'], libraries, rawfiles
 
 
 def select_normal_native_artifacts(stage):
-    """Exclude only the rebuilt HAR duplicate, never select by iteration order.
-
-    Hvigor process-libs applies selection to the originating package, while our
-    exact normal artifact is the local entry library. Final HAP verification
-    still requires every native byte to equal the normal candidate.
-    """
-    package = load_config(stage / 'target/ohos/arkts-deps/ability/oh-package.json5')
-    if package.get('name') != '@ohos-rs/ability':
-        raise ValueError('Review native artifact selection for the new Ability package')
+    """Retain exact normal entry SOs and disable Hvigor re-stripping."""
+    package = load_config(stage / 'target/ohos/arkts-deps/nsh/oh-package.json5')
+    if package.get('name') != '@nsh/harmonyos':
+        raise ValueError('Review native artifact selection for the staged NSH HAR package')
     path = stage / 'entry/build-profile.json5'
     profile = load_config(path)
     native = profile.setdefault('buildOption', {}).setdefault('nativeLib', {})
-    rules = native.setdefault('filter', {}).setdefault('select', [])
-    if any(rule.get('package') == package['name'] for rule in rules):
-        raise ValueError('Existing Ability native selection requires explicit review')
-    rules.append({'package': package['name'], 'excludePattern': ['**/libnative_ability.so']})
     native.setdefault('debugSymbol', {})['strip'] = False
     for option in profile.get('buildOptionSet', []):
         option.setdefault('nativeLib', {}).setdefault('debugSymbol', {})['strip'] = False
     write_json(path, profile)
     return {'path': 'entry/build-profile.json5',
-            'reason': 'exclude only rebuilt @ohos-rs/ability native duplicate; retain exact normal entry SO, disable re-stripping'}
+            'reason': 'retain exact normal entry SOs and disable re-stripping'}
 
 
 def prepare(repo, stage, hap, manifest_path, nonce, fixture_host='127.0.0.1', http_port=18746, dns_port=18753, udp_port=18754, ui_error_probe=False):
@@ -386,7 +379,7 @@ def prepare(repo, stage, hap, manifest_path, nonce, fixture_host='127.0.0.1', ht
         'nativeLibraries': {name: {'sha256': digest(data), 'bytes': len(data)} for name, data in sorted(libraries.items())},
         'rawfiles': {name: {'sha256': digest(data), 'bytes': len(data)} for name, data in sorted(rawfiles.items())},
         'execution': {'core': 'production', 'gateway': 'production', 'uiCommandSession': 'production',
-            'uiBundle': 'normal HAP bytes, not FakeHost', 'signing': 'not performed; same-bundle normal key required'},
+            'uiBundle': 'pure-rust nsh-platform-harmonyos 0.8.0', 'signing': 'not performed; same-bundle normal key required'},
         'networkProbe': {'host': fixture_host, 'httpPort': http_port, 'dnsUpstreamPort': dns_port,
             'udpEchoPort': udp_port,
             'dnsTunAddress': '172.19.0.2:53', 'timeoutMs': 5000, 'closeTimeoutMs': 1000,
@@ -399,7 +392,7 @@ def prepare(repo, stage, hap, manifest_path, nonce, fixture_host='127.0.0.1', ht
                 for key, value in json.loads((TEMPLATES / 'ui-errors.json').read_text()).items()
             } if ui_error_probe else {}, 'notProofOf': 'native query failure cause or recovery'},
         'nativeArtifactSelection': {'source': 'normal HAP entry/libs bytes',
-            'excludedDependency': '@ohos-rs/ability', 'excludedPattern': '**/libnative_ability.so',
+            'excludedDependency': None, 'excludedPattern': None,
             'strip': False, 'requiresPostBuildExactSha256': True},
         'builderSha256': recipe_hash, 'templates': template_inputs}
     result['stagedInputs'] = inventory(stage, (*COPY_DIRS, *COPY_FILES, 'build-profile.json5', 'entry/libs'))

@@ -105,30 +105,67 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(disabled['wireCapture'])
         self.assertFalse(disabled['diagnosticPeerPinned'])
 
-    def test_nsh_source_pair_and_exact_packaged_bundle_are_bound(self):
+    def test_nsh_source_pair_and_pure_rust_identity_are_bound(self):
         (self.library.parent / 'libnsh_platform_harmonyos.so').write_bytes(elf_fixture())
         inputs = self.root / 'target/ohos/nsh-source-inputs.json'
         inputs.parent.mkdir(parents=True)
-        inputs.write_text(json.dumps({'nsh': {'revision': 'd' * 40, 'dirty': True, 'worktreeSha256': 'f' * 64},
-                                      'harmonyos': {'revision': 'c' * 40, 'dirty': False, 'worktreeSha256': '9' * 64},
-                                      'ability': {'revision': 'e' * 40, 'dirty': False, 'worktreeSha256': 'a' * 64},
-                                      'cli': {'path': '/synthetic/nsh', 'sha256': 'b' * 64}}))
-        bundle = self.root / 'entry/src/main/resources/rawfile/paws.bundle.js'
-        bundle.parent.mkdir(parents=True)
-        bundle.write_text('mount(Paws);')
+        harmonyos = {
+            'name': 'nsh-platform-harmonyos',
+            'version': '0.8.0',
+            'source': 'registry+https://github.com/rust-lang/crates.io-index',
+            'manifestSha256': '9' * 64,
+            'arktsSha256': '8' * 64,
+            'arktsFileCount': 12,
+        }
+        inputs.write_text(json.dumps({
+            'format': 'Paws-nsh-inputs-v2',
+            'hostModel': 'pure-rust-nsh-0.8',
+            'harmonyos': harmonyos,
+            'nshCore': {'name': 'nsh-core', 'version': '0.8.1', 'source': 'crates.io'},
+            'pawsUi': {'name': 'paws-nsh', 'version': '2.0.0', 'worktreeSha256': 'f' * 64, 'fileCount': 38},
+            'runnerManifestSha256': 'c' * 64,
+            'runnerLockSha256': 'a' * 64,
+            'uiLockSha256': 'b' * 64,
+        }))
+        arkts_inputs = self.root / 'target/ohos/arkts-source-inputs.json'
+        arkts_inputs.write_text(json.dumps({
+            'format': 'Paws-matching-ArkTS-sources-v3',
+            'harmonyos': harmonyos,
+            'packages': [{
+                'name': '@nsh/harmonyos',
+                'version': '0.8.0',
+                'sourceRoot': '/registry/nsh-platform-harmonyos-0.8.0/arkts',
+                'stagedRoot': 'target/ohos/arkts-deps/nsh',
+                'sourceSha256': 'd' * 64,
+                'stagedSha256': 'd' * 64,
+                'fileCount': 12,
+            }],
+        }))
         with zipfile.ZipFile(self.hap, 'a') as archive:
             archive.writestr('libs/arm64-v8a/libnsh_platform_harmonyos.so', elf_fixture(stripped=True))
-            archive.writestr('resources/rawfile/paws.bundle.js', bundle.read_bytes())
         manifest = build.attach_hap_provenance(self.make_manifest(), self.hap)
-        self.assertTrue(manifest['uiRuntime']['bundle']['matchesCompiledBundle'])
-        self.assertEqual(manifest['uiRuntime']['nsh']['revision'], 'd' * 40)
-        self.assertEqual(manifest['uiRuntime']['harmonyos']['revision'], 'c' * 40)
-        self.assertTrue(manifest['uiRuntime']['nsh']['dirty'])
-        bundle.write_text('mount(Unexpected);')
-        with self.assertRaisesRegex(build.ProvenanceError, 'NSH bundle differs'):
+        self.assertEqual(manifest['uiRuntime']['hostModel'], 'pure-rust-nsh-0.8')
+        self.assertEqual(manifest['uiRuntime']['harmonyos']['version'], '0.8.0')
+        self.assertEqual(manifest['uiRuntime']['pawsUi']['worktreeSha256'], 'f' * 64)
+        self.assertEqual(manifest['uiRuntime']['arktsSources']['packages'][0]['name'], '@nsh/harmonyos')
+
+        with zipfile.ZipFile(self.hap, 'a') as archive:
+            archive.writestr('resources/rawfile/paws.bundle.js', 'mount(Legacy);')
+        with self.assertRaisesRegex(build.ProvenanceError, 'deprecated JS or ability'):
             build.attach_hap_provenance(self.make_manifest(), self.hap)
+
+        write_hap(self.hap, elf_fixture(stripped=True))
+        with zipfile.ZipFile(self.hap, 'a') as archive:
+            archive.writestr('libs/arm64-v8a/libnsh_platform_harmonyos.so', elf_fixture(stripped=True))
+        arkts_inputs.write_text(json.dumps({
+            'format': 'Paws-matching-ArkTS-sources-v3',
+            'harmonyos': {**harmonyos, 'version': '0.7.0'},
+            'packages': [],
+        }))
+        with self.assertRaisesRegex(build.ProvenanceError, 'NSH pure-Rust source identities'):
+            self.make_manifest()
         inputs.unlink()
-        with self.assertRaisesRegex(build.ProvenanceError, 'NSH source identities'):
+        with self.assertRaisesRegex(build.ProvenanceError, 'NSH pure-Rust source identities'):
             self.make_manifest()
 
     def test_unsigned_and_signed_hap_provenance(self):

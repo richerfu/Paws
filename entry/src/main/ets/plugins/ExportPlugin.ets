@@ -1,9 +1,3 @@
-import {
-  AsyncPluginBase,
-  BridgeCallContext,
-  BridgeContextRequirement,
-  BridgeTypedValue,
-} from "@ohos-rs/ability";
 import { fileIo, picker } from "@kit.CoreFileKit";
 import { util } from "@kit.ArkTS";
 import { hilog } from "@kit.PerformanceAnalysisKit";
@@ -11,11 +5,6 @@ import { describeError } from "../common/Errors";
 
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = "PawsExport";
-
-const EXPORT_REQUEST_TYPE = "paws.ExportTextRequest";
-const EXPORT_RESPONSE_TYPE = "paws.ExportTextResponse";
-const EXPORT_IMAGE_REQUEST_TYPE = "paws.ExportImageRequest";
-const EXPORT_IMAGE_RESPONSE_TYPE = "paws.ExportImageResponse";
 
 interface ExportTextRequest {
   exportKind: string;
@@ -33,45 +22,7 @@ interface ExportImageRequest {
  * picker with a pre-filled suggested file name (the built-in `ohos.files`
  * save dialog does not support suggesting a name).
  */
-export class ExportPlugin extends AsyncPluginBase {
-  readonly id = "paws.export";
-  readonly requires: BridgeContextRequirement[] = ["ability"];
-
-  async invokeAsync(
-    action: string,
-    request: BridgeTypedValue,
-    _context: BridgeCallContext,
-  ): Promise<BridgeTypedValue> {
-    if (action === "export-image") {
-      if (request.typeName !== EXPORT_IMAGE_REQUEST_TYPE || typeof request.value !== "object") {
-        throw new Error(
-          `paws.export expected ${EXPORT_IMAGE_REQUEST_TYPE}, got ${request.typeName}`,
-        );
-      }
-      const image = request.value as ExportImageRequest;
-      if (typeof image.suggestedName !== "string" || typeof image.pngBase64 !== "string") {
-        throw new Error("paws.export invalid image request shape");
-      }
-      await this.exportImage(image);
-      return { typeName: EXPORT_IMAGE_RESPONSE_TYPE, value: {} };
-    }
-    if (action !== "export-text") {
-      throw new Error(`Unsupported paws.export action '${action}'`);
-    }
-    if (request.typeName !== EXPORT_REQUEST_TYPE || typeof request.value !== "object") {
-      throw new Error(`paws.export expected ${EXPORT_REQUEST_TYPE}, got ${request.typeName}`);
-    }
-    const payload = request.value as ExportTextRequest;
-    if (
-      typeof payload.exportKind !== "string" ||
-      typeof payload.suggestedName !== "string" ||
-      typeof payload.content !== "string"
-    ) {
-      throw new Error(`paws.export invalid export request shape`);
-    }
-    await this.exportText(payload);
-    return { typeName: EXPORT_RESPONSE_TYPE, value: {} };
-  }
+export class ExportPlugin {
 
   async exportImage(payload: ExportImageRequest): Promise<void> {
     const bytes = new util.Base64Helper().decodeSync(payload.pngBase64);

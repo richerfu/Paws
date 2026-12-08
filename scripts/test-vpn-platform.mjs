@@ -75,17 +75,15 @@ test('URL capability forwards About links through the actual host gateway', asyn
     '@kit.ScanKit': {},
     '@kit.ImageKit': {},
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error() {} } },
-    'libnsh_platform_harmonyos.so': {},
     'libpaws_ui.so': { default: {}, UiCommandSession: class {} },
     '@ohos.window': { default: {} },
     '../plugins/VpnPlugin': { VpnPlugin: class { attachHost() {} detachHost() {} } },
     '../plugins/ExportPlugin': { ExportPlugin: class {} },
     '../common/Errors': loadArkts('entry/src/main/ets/common/Errors.ets', { globals: { Error } }),
-    './PawsGatewayNode': { createGatewayNode() { return {}; } },
   });
   const host = new PawsHostServices(context);
-  const { ABOUT_LINKS } = loadArkts('ui/nsh/src/about.ts');
-  const links = ABOUT_LINKS.map(item => item.url);
+  const aboutSource = readFileSync(resolve(root, 'ui/rust/src/about.rs'), 'utf8');
+  const links = Array.from(aboutSource.matchAll(/url:\s*"(https:\/\/[^"]+)"/g), m => m[1]);
   assert.equal(links.length, 10, 'exercise every production source, license and attribution link');
   assert.ok(links.some(url => url.includes('chen08209/Clash.Meta')));
   assert.ok(links.some(url => url.includes('SagerNet/sing-box')));
@@ -927,7 +925,6 @@ function pluginFixture({
     },
   };
   const { VpnPlugin } = loadArkts('entry/src/main/ets/plugins/VpnPlugin.ets', {
-    '@ohos-rs/ability': { AsyncPluginBase: class { getContext() { return { abilityContext: {} }; } } },
     '@kit.AbilityKit': {},
     '@kit.NetworkKit': { vpnExtension: {
       async startVpnExtensionAbility(want) { calls.push(['start-extension', want]); if (++dispatchCount === deferStartNumber && startBarrier) await startBarrier.promise; },
@@ -950,50 +947,47 @@ function pluginFixture({
   });
   const createPlugin = () => {
     const instance = new VpnPlugin();
-    instance.onInstall({});
+    instance.attachHost({});
     return instance;
   };
   const plugin = createPlugin();
-  const waitOnce = (operationId, waitMs = 1) => plugin.invokeAsync('await-vpn-operation', {
-    typeName: 'paws.VpnOperationWaitRequest', value: { operationId, waitMs },
-  }, {});
-  const lookup = (requestId) => plugin.invokeAsync('lookup-vpn-operation', {
-    typeName: 'paws.VpnOperationLookupRequest', value: { requestId },
-  }, {});
-  const waitTerminal = async (submission, resultKey) => {
-    const receipt = await submission;
-    assert.equal(typeof receipt.value.operationId, 'string');
+  const waitOnce = (operationId, waitMs = 1) => plugin.awaitHostOperation(operationId, waitMs);
+  const lookup = (requestId) => plugin.lookupHostOperation(requestId);
+  const waitTerminal = async (operationId) => {
+    assert.equal(typeof operationId, 'string');
     for (let turn = 0; turn < 1000; turn++) {
-      const response = await waitOnce(receipt.value.operationId);
-      if (response.value.status === 'pending') continue;
-      if (response.value.status === 'failed') throw new Error(response.value.error);
-      assert.equal(response.value.status, 'succeeded');
-      return { value: { [resultKey]: response.value.result } };
+      const response = await waitOnce(operationId);
+      if (response.status === 'pending') continue;
+      if (response.status === 'failed') throw new Error(response.error);
+      assert.equal(response.status, 'succeeded');
+      return response.result;
     }
     assert.fail('VPN operation did not reach a terminal result');
   };
-  const restart = (session = 'session-1') => waitTerminal(plugin.invokeAsync('restart-vpn', {
-    typeName: 'paws.VpnRestartRequest',
-    value: {
-      requestId: `request-${++nextRequestId}`,
-      expectedSessionId: session,
-      expectedConfigRevision: '1',
-      optionsJson: '{}',
-    },
-  }, {}), 'restarted');
-  const stopOwned = (session = 'session-1', expectedRevision = '1') =>
-    waitTerminal(plugin.invokeAsync('stop-vpn-if-current', {
-      typeName: 'paws.VpnOwnedStopRequest',
-      value: {
-        requestId: `request-${++nextRequestId}`,
-        expectedSessionId: session,
-        expectedConfigRevision: expectedRevision,
-      },
-    }, {}), 'stopped');
+  const startOperation = (requestId, optionsJson = '{}') => plugin.submitHostOperation(
+    requestId, 'start-vpn', JSON.stringify({ requestId, optionsJson }),
+    () => plugin.requestStartVpn(optionsJson),
+  );
+  const stopOperation = (requestId) => plugin.submitHostOperation(
+    requestId, 'stop-vpn', JSON.stringify({ requestId }),
+    () => plugin.requestStopVpn(),
+  );
+  const restart = (session = 'session-1') => waitTerminal(plugin.submitHostOperation(
+    `request-${++nextRequestId}`, 'restart-vpn',
+    JSON.stringify({ expectedSessionId: session, expectedConfigRevision: '1', optionsJson: '{}' }),
+    () => plugin.requestRestartVpn(session, '1', '{}'),
+  ));
+  const stopOwned = (session = 'session-1', expectedRevision = '1') => waitTerminal(plugin.submitHostOperation(
+    `request-${++nextRequestId}`, 'stop-vpn-if-current',
+    JSON.stringify({ expectedSessionId: session, expectedConfigRevision: expectedRevision }),
+    () => plugin.requestStopVpnIfCurrent(session, expectedRevision),
+  ));
   return {
     plugin,
     calls,
     cleanup,
+    startOperation,
+    stopOperation,
     restart,
     stopOwned,
     waitOnce,
@@ -1009,80 +1003,71 @@ test('bridge submits a VPN operation once and observes typed pending without ret
   const startBarrier = deferred();
   const startCompletionBarrier = deferred();
   const fixture = pluginFixture({ startBarrier, startCompletionBarrier });
-  const receipt = await fixture.plugin.invokeAsync('start-vpn', {
-    typeName: 'paws.VpnStartRequest', value: { requestId: 'bridge-pending', optionsJson: '{}' },
-  }, {});
-  assert.equal(typeof receipt.value.operationId, 'string');
-  const duplicate = await fixture.plugin.invokeAsync('start-vpn', {
-    typeName: 'paws.VpnStartRequest', value: { requestId: 'bridge-pending', optionsJson: '{}' },
-  }, {});
-  assert.equal(duplicate.value.operationId, receipt.value.operationId,
+  const operationId = fixture.startOperation('bridge-pending', '{}');
+  assert.equal(typeof operationId, 'string');
+  const duplicateOperationId = fixture.startOperation('bridge-pending', '{}');
+  assert.equal(duplicateOperationId, operationId,
     'same requestId and payload must return the original receipt');
-  await assert.rejects(
-    fixture.plugin.invokeAsync('start-vpn', {
-      typeName: 'paws.VpnStartRequest',
-      value: { requestId: 'bridge-pending', optionsJson: '{"different":true}' },
-    }, {}),
+  assert.throws(
+    () => fixture.startOperation('bridge-pending', '{"different":true}'),
     /reused with a different request/,
   );
   await until(() => fixture.calls.filter(call => call[0] === 'start-extension').length === 1,
     'submitted extension start');
-  const pending = await fixture.waitOnce(receipt.value.operationId);
-  assert.equal(pending.value.status, 'pending');
-  const pendingLookup = await fixture.lookup('bridge-pending');
-  assert.equal(pendingLookup.value.status, 'found');
-  assert.equal(pendingLookup.value.operationId, receipt.value.operationId);
-  assert.equal(pendingLookup.value.operationStatus, 'pending');
+  const pending = await fixture.waitOnce(operationId);
+  assert.equal(pending.status, 'pending');
+  const pendingLookup = fixture.lookup('bridge-pending');
+  assert.equal(pendingLookup.status, 'found');
+  assert.equal(pendingLookup.operationId, operationId);
+  assert.equal(pendingLookup.operationStatus, 'pending');
   assert.equal(fixture.calls.filter(call => call[0] === 'start-extension').length, 1,
     'observing pending must not resubmit the platform request');
 
   const foreign = pluginFixture();
-  const unavailable = await foreign.waitOnce(receipt.value.operationId);
-  assert.equal(unavailable.value.status, 'unavailable',
+  const unavailable = await foreign.waitOnce(operationId);
+  assert.equal(unavailable.status, 'unavailable',
     'a replacement Ability session must not claim an old operation id');
-  const unknownLookup = await foreign.lookup('bridge-pending');
-  assert.equal(unknownLookup.value.status, 'unknown-session');
+  const unknownLookup = foreign.lookup('bridge-pending');
+  assert.equal(unknownLookup.status, 'unknown-session');
 
   startBarrier.resolve();
   startCompletionBarrier.resolve();
   let terminal;
   do {
-    terminal = await fixture.waitOnce(receipt.value.operationId);
-  } while (terminal.value.status === 'pending');
-  assert.equal(terminal.value.status, 'succeeded');
-  const repeatedTerminal = await fixture.waitOnce(receipt.value.operationId);
-  assert.deepEqual(repeatedTerminal.value, terminal.value,
+    terminal = await fixture.waitOnce(operationId);
+  } while (terminal.status === 'pending');
+  assert.equal(terminal.status, 'succeeded');
+  const repeatedTerminal = await fixture.waitOnce(operationId);
+  assert.deepEqual(repeatedTerminal, terminal,
     'terminal receipt must remain repeat-readable until capacity reclamation');
-  const terminalLookup = await fixture.lookup('bridge-pending');
-  assert.equal(terminalLookup.value.operationStatus, 'succeeded');
-  assert.equal(terminalLookup.value.result, true);
+  const terminalLookup = fixture.lookup('bridge-pending');
+  assert.equal(terminalLookup.operationStatus, 'succeeded');
+  assert.equal(terminalLookup.result, true);
   assert.equal(fixture.calls.filter(call => call[0] === 'start-extension').length, 1,
     'one connection intent sends one system VPN start');
 });
 
 test('bridge reports platform failure as typed terminal state', async () => {
   const fixture = pluginFixture({ startOutcome: new Error('native terminal failure') });
-  const receipt = await fixture.plugin.invokeAsync('start-vpn', {
-    typeName: 'paws.VpnStartRequest', value: { requestId: 'bridge-failure', optionsJson: '{}' },
-  }, {});
+  const operationId = fixture.startOperation('bridge-failure', '{}');
   let terminal;
   do {
-    terminal = await fixture.waitOnce(receipt.value.operationId);
-  } while (terminal.value.status === 'pending');
-  assert.equal(terminal.value.status, 'failed');
-  assert.match(terminal.value.error, /native terminal failure/);
+    terminal = await fixture.waitOnce(operationId);
+  } while (terminal.status === 'pending');
+  assert.equal(terminal.status, 'failed');
+  assert.match(terminal.error, /native terminal failure/);
 });
 
 test('owned stop requires both the session and configuration revision', async () => {
   const fixture = pluginFixture();
   await fixture.plugin.requestStartVpn('{}');
-  assert.equal((await fixture.stopOwned('session-old')).value.stopped, false);
-  assert.equal((await fixture.stopOwned('session-1', '0')).value.stopped, false);
+  assert.equal(await fixture.stopOwned('session-old'), false);
+  assert.equal(await fixture.stopOwned('session-1', '0'), false);
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 0);
   const stop = fixture.stopOwned();
   await until(() => fixture.calls.some(call => call[0] === 'await-cleanup'), 'owned cleanup');
   fixture.cleanup.resolve();
-  assert.equal((await stop).value.stopped, true, JSON.stringify(fixture.calls));
+  assert.equal(await stop, true, JSON.stringify(fixture.calls));
 });
 
 test('a newer intent supersedes an owned stop before its queue head', async () => {
@@ -1093,7 +1078,7 @@ test('a newer intent supersedes an owned stop before its queue head', async () =
   const stopped = fixture.stopOwned();
   fixture.advanceIntent();
   queueBarrier.resolve();
-  assert.equal((await stopped).value.stopped, false);
+  assert.equal(await stopped, false);
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 0);
 });
 
@@ -1185,7 +1170,7 @@ test('scoped stop cannot cross a newer global VPN intent', async () => {
   const stop = fixture.stopOwned();
   fixture.advanceIntent();
   queueBarrier.resolve();
-  assert.equal((await stop).value.stopped, false);
+  assert.equal(await stop, false);
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 0);
 });
 
@@ -1194,17 +1179,14 @@ test('a queued Stop from an old Plugin cannot OS-stop a newer Plugin session', a
   await fixture.plugin.requestStartVpn('{}');
   const queueBarrier = deferred();
   fixture.plugin.operationChain = queueBarrier.promise;
-  const stopReceipt = await fixture.plugin.invokeAsync('stop-vpn', {
-    typeName: 'paws.VpnStopRequest',
-    value: { requestId: 'stale-queued-stop' },
-  }, {});
+  const stopOpId = fixture.stopOperation('stale-queued-stop');
   const replacement = fixture.createPlugin().requestStartVpn('{}');
   queueBarrier.resolve();
   await replacement;
 
-  const terminal = await fixture.waitOnce(stopReceipt.value.operationId);
-  assert.equal(terminal.value.status, 'succeeded');
-  assert.equal(terminal.value.result, false,
+  const terminal = await fixture.waitOnce(stopOpId);
+  assert.equal(terminal.status, 'succeeded');
+  assert.equal(terminal.result, false,
     'the stale Stop receipt must not be reported as authoritative success');
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 1,
     'only the replacement intent may dispatch the OS stop');
@@ -1221,19 +1203,16 @@ test('a queued Stop from an old Plugin cannot OS-stop a newer Plugin session', a
 test('a newer Plugin takes over Stop while the old Plugin awaits cooperative cleanup', async () => {
   const fixture = pluginFixture({ recoverCleanup: true });
   await fixture.plugin.requestStartVpn('{}');
-  const stopReceipt = await fixture.plugin.invokeAsync('stop-vpn', {
-    typeName: 'paws.VpnStopRequest',
-    value: { requestId: 'stale-cooperative-stop' },
-  }, {});
+  const stopOpId = fixture.stopOperation('stale-cooperative-stop');
   await until(() => fixture.calls.some(call => call[0] === 'await-cleanup'),
     'old Plugin cooperative cleanup wait');
   const replacement = fixture.createPlugin().requestStartVpn('{}');
   fixture.cleanup.resolve();
   await replacement;
 
-  const terminal = await fixture.waitOnce(stopReceipt.value.operationId);
-  assert.equal(terminal.value.status, 'succeeded');
-  assert.equal(terminal.value.result, false,
+  const terminal = await fixture.waitOnce(stopOpId);
+  assert.equal(terminal.status, 'succeeded');
+  assert.equal(terminal.result, false,
     'superseded cooperative Stop must remain a false receipt');
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 1,
     'only the newer Plugin may dispatch after taking over the exact fence');
@@ -1255,9 +1234,9 @@ test('restart waits for platform cleanup and a user stop wins over saved setting
   assert.equal(fixture.calls.filter(call => call[0] === 'begin').length, 1);
   const stop = fixture.plugin.requestStopVpn();
   fixture.cleanup.resolve();
-  const response = await restart;
+  const restarted = await restart;
   await stop;
-  assert.equal(response.value.restarted, false);
+  assert.equal(restarted, false);
   assert.equal(fixture.calls.filter(call => call[0] === 'begin').length, 1);
 });
 
@@ -1268,14 +1247,14 @@ test('queued restart cannot apply a superseded configuration revision', async ()
   await until(() => fixture.calls.some(call => call[0] === 'await-cleanup'), 'restart cleanup barrier');
   fixture.setRevision('2');
   fixture.cleanup.resolve();
-  assert.equal((await restart).value.restarted, false);
+  assert.equal(await restart, false);
   assert.equal(fixture.calls.filter(call => call[0] === 'begin').length, 1);
 });
 
 test('stale session restart does not touch the active platform connection', async () => {
   const fixture = pluginFixture();
   await fixture.plugin.requestStartVpn('{}');
-  assert.equal((await fixture.restart('session-old')).value.restarted, false);
+  assert.equal(await fixture.restart('session-old'), false);
   assert.equal(fixture.calls.filter(call => call[0] === 'stop-extension').length, 0);
 });
 
@@ -1595,12 +1574,10 @@ test('changing engine during an older health probe supersedes it without rolling
 test('confirmed VPN start settles its bridge receipt while HTTPS validation is still pending', async () => {
   const health = deferred();
   const fixture = pluginFixture({ healthSequence: [health.promise] });
-  const receipt = await fixture.plugin.invokeAsync('start-vpn', {
-    typeName: 'paws.VpnStartRequest', value: { requestId: 'start-before-health', optionsJson: '{}' },
-  }, {});
+  const opId = fixture.startOperation('start-before-health', '{}');
   await until(() => fixture.calls.some(c => c[0] === 'health-probe'), 'pending health probe');
-  const result = await fixture.waitOnce(receipt.value.operationId);
-  assert.equal(result.value.status, 'succeeded', 'HTTPS must not keep an established tunnel in Starting');
+  const result = await fixture.waitOnce(opId);
+  assert.equal(result.status, 'succeeded', 'HTTPS must not keep an established tunnel in Starting');
   health.resolve({ success: true, actualEngine: 'mihomo', rollbackToBaseline: false, stage: 'return-traffic' });
 });
 
@@ -1770,7 +1747,8 @@ function gatewayFixture({ dispatch, scan, selected = [], fileSize = 3, readError
   const events = [];
   const waits = [];
   const timers = [];
-  let disposed = false;
+  const handlers = new Map();
+  let openUrlHandler = null;
   const modes = { COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1, COLOR_MODE_NOT_SET: -1 };
   const receiptOwner = pluginFixture().plugin;
   class Vpn {
@@ -1789,6 +1767,7 @@ function gatewayFixture({ dispatch, scan, selected = [], fileSize = 3, readError
   let dirty = [];
   const native = {
     revision: 7,
+    syncPlatformChanges() {},
     querySnapshot() { throw new Error('aggregate snapshots are not part of the UI protocol'); },
     subscribeState(text) {
       const request = JSON.parse(text);
@@ -1811,6 +1790,11 @@ function gatewayFixture({ dispatch, scan, selected = [], fileSize = 3, readError
       calls.push(['query-state', request]);
       if (request.generation !== generation || !domainVersions.some(key => key.domain === request.domain && key.groupKey === request.groupKey)) throw new Error('unsubscribed observation');
       return JSON.stringify({ ...request, revision: this.revision, configRevision: 4, data: { [request.domain]: [] } });
+    },
+    queryLocalRuntimeDomain(text) {
+      const request = JSON.parse(text);
+      calls.push(['query-local-domain', request]);
+      return JSON.stringify({ generation: 0, revision: this.revision, configRevision: 4, domain: request.domain, data: {} });
     },
     notify(domain, revision) {
       this.revision = revision;
@@ -1864,16 +1848,40 @@ function gatewayFixture({ dispatch, scan, selected = [], fileSize = 3, readError
     '../plugins/VpnPlugin': { VpnPlugin: Vpn },
     '../plugins/ExportPlugin': { ExportPlugin: class { async exportText(value) { calls.push(['export', value]); } } },
     '../common/Errors': loadArkts('entry/src/main/ets/common/Errors.ets', { globals: { Error } }),
-    './PawsGatewayNode': { createGatewayNode() { return { isDisposed() { return disposed; }, dispose() { disposed = true; } }; } },
     globals: { Error, setTimeout(fn) { timers.push(fn); return timers.length; },
       clearTimeout(timer) { calls.push(['clear-timer', timer]); } },
   });
   const context = { setColorMode(mode) { calls.push(['color', mode]); }, async openLink(url) { calls.push(['url', url]); } };
   const host = new api.PawsHostServices(context);
-  const surface = { isDisposed: false, setComponentSize(...args) { calls.push(['size', ...args]); }, emitComponentEvent(_id, name, value) { events.push([name, value]); } };
-  const gateway = new api.PawsCoreGateway({}, 17, surface, host);
-  return { api, host, gateway, native, calls, events, waits, timers, surface,
-    dispatch: request => host.dispatch(request, gateway.session) };
+  const surface = {
+    params: null,
+    handle(name, cb) { handlers.set(name, cb); },
+    removeHandler(name) { handlers.delete(name); },
+    send(name, data) { events.push([name, data]); },
+    setParams(p) { this.params = p; calls.push(['set-params', p]); },
+    setOpenUrlHandler(cb) { openUrlHandler = cb ?? null; },
+  };
+  host.attachSurface(surface);
+  const callSurface = (channel, data) => new Promise((resolve, reject) => {
+    const handler = handlers.get(channel);
+    if (!handler) return reject(new Error(`missing handler ${channel}`));
+    handler(data, { resolve, reject });
+  });
+  const gateway = {
+    session: host.surfaceSession,
+    runRequest(request) {
+      const channel = request.command === 'state.subscribe' ? 'core.subscribe'
+        : request.command === 'state.query' ? 'core.query' : 'core.command';
+      return callSurface(channel, request);
+    },
+    emitChanged(change) { host.emitChanged(change); },
+    publishChanges() { host.publishChanges(host.surfaceSession, host.surfaceToken); },
+    dispose() { host.dispose(); },
+  };
+  return { api, host, gateway, native, calls, events, waits, timers, surface, handlers,
+    callSurface,
+    openUrl: uri => openUrlHandler?.(uri),
+    dispatch: request => host.dispatch(request, host.surfaceSession) };
 }
 
 test('bridge user errors preserve causes without attaching diagnostic stack fields', () => {
@@ -1901,8 +1909,7 @@ test('NSH query failures retain the real cause without a diagnostic stack in UiR
   const error = new Error('native management configuration epoch was replaced');
   error.stack = 'query-only-diagnostic-frame\n'.repeat(150);
   fixture.native.queryState = async () => { throw error; };
-  await fixture.gateway.runRequest({ id:435,command:'state.query',payload:{generation:1,domain:'proxies'} });
-  const result = fixture.events.find(event => event[0] === 'result' && event[1].id === 435)[1];
+  const result = await fixture.gateway.runRequest({ id:435,command:'state.query',payload:{generation:1,domain:'proxies'} });
   assert.equal(result.ok, false);
   assert.equal(result.error, 'Error: native management configuration epoch was replaced');
   assert.equal(result.error.includes('diagnostic-frame'), false);
@@ -1915,8 +1922,7 @@ test('NSH committed mutations preserve success and a stack-free state refresh wa
   const error = new Error('native observer unavailable');
   error.stack = 'post-commit-diagnostic-frame\n'.repeat(150);
   fixture.native.observeState = () => { throw error; };
-  await fixture.gateway.runRequest({ id:5,command:'profiles.rename',payload:{} });
-  const result = fixture.events.find(event => event[0] === 'result' && event[1].id === 5)[1];
+  const result = await fixture.gateway.runRequest({ id:5,command:'profiles.rename',payload:{} });
   assert.equal(result.ok, true, 'a committed mutation is never presented as uncommitted');
   assert.equal(result.stateRefreshError, 'Operation completed, but state refresh failed: Error: native observer unavailable');
   assert.equal(result.error, undefined);
@@ -1927,45 +1933,49 @@ test('NSH committed mutations preserve success and a stack-free state refresh wa
 
 test('NSH gateway observes only metadata and preferences, then cancels subscriptions on disposal', async () => {
   const fixture = gatewayFixture();
+  fixture.calls.length = 0;
+  fixture.events.length = 0;
   fixture.timers[0]();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(fixture.events.map(e => e[0]), ['preferences']);
+  assert.deepEqual(fixture.events, []);
   assert.equal(fixture.calls.filter(c => c[0] === 'query-state').length, 0);
   assert.equal(fixture.calls.filter(c => c[0] === 'color').length, 0, 'NSH preferences cannot trigger an Ability configuration rebuild');
   assert.equal(fixture.waits[0].revision, '7');
   fixture.gateway.dispose();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fixture.events.length, 1);
+  assert.equal(fixture.events.length, 0);
   assert.equal(fixture.calls.filter(c => c[0] === 'cancel-wait').length, 1);
 });
 
 test('NSH configuration and idle wakeups never query business domains or re-emit preferences', async () => {
   const fixture = gatewayFixture();
+  fixture.events.length = 0;
   fixture.timers[0]();
   await new Promise(resolve => setImmediate(resolve));
   fixture.waits[0].wait.resolve('7');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(fixture.calls.filter(call => call[0] === 'query-state').length, 0);
-  assert.deepEqual(fixture.events.map(event => event[0]), ['preferences']);
+  assert.deepEqual(fixture.events.map(event => event[0]), []);
   fixture.native.queryUiPreferences = () => '{"language":"system","theme":"light","advanced":false,"systemLocale":"en-US"}';
   fixture.waits[1].wait.resolve('7');
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(fixture.events.map(event => event[0]), ['preferences', 'preferences']);
+  assert.deepEqual(fixture.events.map(event => event[0]), ['core.preferences']);
   assert.deepEqual(fixture.calls.filter(call => call[0] === 'color'), []);
   fixture.gateway.dispose();
 });
 
 test('NSH registers subscription before explicit queries and changes contain only metadata', async () => {
   const fixture = gatewayFixture();
+  fixture.events.length = 0;
   await assert.rejects(fixture.dispatch({ id: 1, command: 'state.query', payload: {generation:1,domain:'rules'} }), /unsubscribed/);
-  await fixture.gateway.runRequest({ id:2,command:'state.subscribe',payload:{generation:1,domains:[{domain:'rules'}]} });
-  assert.deepEqual(fixture.events.map(e => e[0]), ['changed','result']);
+  const subResult = await fixture.gateway.runRequest({ id:2,command:'state.subscribe',payload:{generation:1,domains:[{domain:'rules'}]} });
+  assert.equal(subResult.ok, true);
+  assert.deepEqual(fixture.events.map(e => e[0]), ['core.changed']);
   assert.equal(fixture.events[0][1].changes.some(key => key.domain === 'rules'),true);
   assert.equal(fixture.calls.filter(c => c[0] === 'query-state').length,1,'subscription cannot implicitly load business data');
-  await fixture.gateway.runRequest({ id:3,command:'state.query',payload:{generation:1,domain:'rules'} });
-  const result = fixture.events.at(-1)[1];
-  assert.equal(result.data.domain,'rules');
-  assert.equal(result.barrier,undefined,'queries cannot recursively wait on query barriers');
+  const queryResult = await fixture.gateway.runRequest({ id:3,command:'state.query',payload:{generation:1,domain:'rules'} });
+  assert.equal(queryResult.data.domain,'rules');
+  assert.equal(queryResult.barrier,undefined,'queries cannot recursively wait on query barriers');
   assert.equal(JSON.stringify(fixture.events[0][1]).includes('data'),false);
   fixture.gateway.dispose();
 });
@@ -1976,8 +1986,7 @@ test('NSH pending large domain query cannot delay Stop and dispose suppresses la
   const pending = deferred();
   fixture.native.queryState = () => pending.promise;
   const query = fixture.gateway.runRequest({ id:2,command:'state.query',payload:{generation:1,domain:'rules'} });
-  await fixture.gateway.runRequest({ id:3,command:'vpn.stop',payload:{} });
-  const stop = fixture.events.find(e => e[0] === 'result' && e[1].id === 3)[1];
+  const stop = await fixture.gateway.runRequest({ id:3,command:'vpn.stop',payload:{} });
   assert.equal(stop.ok,true);
   assert.deepEqual(Array.from(stop.barrier.required, key => key.domain).sort(),['config','status']);
   const before = fixture.events.length;
@@ -1987,21 +1996,18 @@ test('NSH pending large domain query cannot delay Stop and dispose suppresses la
   assert.equal(fixture.events.length,before);
 });
 
-test('NSH failed change delivery is retried and committed success retains a state refresh warning', async () => {
+test('NSH committed mutations flush pending metadata changes and retain state refresh warnings', async () => {
   const fixture = gatewayFixture();
-  const change = JSON.parse(fixture.native.subscribeState('{"generation":1,"domains":[]}'));
-  const original = fixture.surface.emitComponentEvent;
-  let fail = true;
-  fixture.surface.emitComponentEvent = (...args) => { if (args[1] === 'changed' && fail) { fail=false;throw new Error('delivery failed'); } original(...args); };
-  assert.throws(() => fixture.gateway.emitChanged(change),/delivery failed/);
-  fixture.gateway.publishChanges();
-  assert.equal(fixture.events[0][0],'changed');
-  assert.equal(fixture.events[0][1].changes.length,2);
+  fixture.events.length = 0;
+  fixture.native.subscribeState('{"generation":1,"domains":[{"domain":"profiles"}]}');
+  fixture.native.notify('profiles', 8);
+  const result = await fixture.gateway.runRequest({ id:4,command:'profiles.rename',payload:{} });
+  assert.equal(result.ok,true);
+  assert.equal(fixture.events.some(e => e[0] === 'core.changed' && e[1].changes.some(c => c.domain === 'profiles')), true);
   fixture.native.observeState = () => { throw new Error('state unavailable'); };
-  await fixture.gateway.runRequest({ id:4,command:'profiles.rename',payload:{} });
-  const result = fixture.events.find(e => e[0] === 'result' && e[1].id === 4)[1];
-  assert.equal(result.ok,true,'a post-commit query error cannot pretend the write failed');
-  assert.match(result.stateRefreshError,/state unavailable/);
+  const warnResult = await fixture.gateway.runRequest({ id:5,command:'profiles.rename',payload:{} });
+  assert.equal(warnResult.ok,true,'a post-commit query error cannot pretend the write failed');
+  assert.match(warnResult.stateRefreshError,/state unavailable/);
   fixture.gateway.dispose();
 });
 
@@ -2086,29 +2092,25 @@ test('NSH gateway Stop reaches the owner while an earlier Start is awaiting comp
     if (value.command === 'vpn.start') await start.promise;
     return { id: value.id, ok: true, effect: { kind: value.command === 'vpn.start' ? 'start' : 'stop', owner: '', configRevision: '4', optionsJson: '{}' } };
   } });
-  fixture.gateway.updateProps([{ name: 'request', value: { id: 1, command: 'vpn.start', payload: {} } }]);
-  fixture.gateway.updateProps([{ name: 'request', value: { id: 2, command: 'vpn.stop', payload: {} } }]);
-  await new Promise(resolve => setImmediate(resolve));
+  const p1 = fixture.gateway.runRequest({ id: 1, command: 'vpn.start', payload: {} });
+  const p2 = fixture.gateway.runRequest({ id: 2, command: 'vpn.stop', payload: {} });
+  const r2 = await p2;
   assert.equal(fixture.calls.filter(c => c[0] === 'stop').length, 1, 'Stop cannot wait behind a pending Start');
   assert.equal(fixture.calls.filter(c => c[0] === 'start').length, 0);
   start.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(fixture.events.filter(e => e[0] === 'result').map(e => e[1].id), [2, 1]);
+  const r1 = await p1;
+  assert.equal(r2.ok, true);
   assert.equal(fixture.calls.filter(c => c[0] === 'start').length, 0, 'a late prepared Start cannot resurrect a stopped VPN');
-  assert.equal(fixture.events.find(e => e[0] === 'result' && e[1].id === 1)[1].ok, false);
+  assert.equal(r1.ok, false);
   fixture.gateway.dispose();
 });
 
-test('NSH configuration effects preserve session and revision fences and reject duplicate prop delivery', async () => {
+test('NSH configuration effects preserve session and revision fences', async () => {
   const fixture = gatewayFixture({ dispatch: async value => ({ id: value.id, ok: true,
     effect: { kind: 'restart', owner: 'old-owner', configRevision: '18446744073709551610', optionsJson: '{"mtu":1400}' } }) });
-  const change = { name: 'request', value: { id: 4, command: 'vpnOptions.set', payload: { mtu: 1400 } } };
-  fixture.gateway.updateProps([change]);
-  fixture.gateway.updateProps([change]);
-  await new Promise(resolve => setImmediate(resolve));
+  const result = await fixture.gateway.runRequest({ id: 4, command: 'vpnOptions.set', payload: { mtu: 1400 } });
   assert.deepEqual(fixture.calls.find(c => c[0] === 'restart'), ['restart', 'old-owner', '18446744073709551610', '{"mtu":1400}']);
   assert.equal(fixture.calls.filter(c => c[0] === 'dispatch').length, 1);
-  const result = fixture.events.find(e => e[0] === 'result' && e[1].id === 4)[1];
   assert.equal(result.ok, false);
   assert.match(result.error, /saved.*session changed/);
   fixture.gateway.dispose();
@@ -2198,101 +2200,35 @@ test('NSH prepared Start rejects a configuration revision committed before its r
   fixture.gateway.dispose();
 });
 
-test('NSH receive ACK precedes asynchronous completion and duplicate props never resubmit', async () => {
-  const pending = deferred();
-  const fixture = gatewayFixture({ dispatch: async request => { await pending.promise; return { id: request.id, ok: true }; } });
-  const change = { name: 'request', value: { id: 31, command: 'profiles.list', payload: {} } };
-  fixture.gateway.updateProps([change]);
-  fixture.gateway.updateProps([change]);
-  assert.equal(fixture.events.length, 0, 'ACK waits until native mount listeners can be installed');
-  fixture.timers[2]();
-  fixture.timers[3]();
-  assert.deepEqual(fixture.events.map(event => [event[0], event[1].id]), [['received', 31], ['received', 31]]);
-  assert.equal(fixture.calls.filter(call => call[0] === 'dispatch').length, 1);
-  pending.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fixture.events.at(-1)[0], 'result');
+test('NSH surface lifecycle installs cold-start init, removes handlers on detach, and closes session', async () => {
+  const fixture = gatewayFixture();
+  assert.equal(fixture.calls.filter(c => c[0] === 'set-params').length, 1);
+  assert.equal(fixture.events[0][0], 'core.init');
+  assert.equal(fixture.events[1][0], 'core.preferences');
+  const initReply = await fixture.callSurface('core.init', {});
+  assert.equal(initReply.preferences.theme, 'dark');
+  assert.equal(initReply.initialDomains.length, 4);
+
+  fixture.host.detachSurface();
+  assert.equal(fixture.handlers.size, 0);
+  assert.equal(fixture.openUrl('https://example.com'), undefined);
+  assert.equal(fixture.calls.filter(c => c[0] === 'close-command-session').length, 1);
+  fixture.host.dispose();
+  assert.equal(fixture.calls.filter(c => c[0] === 'detach-host').length, 1);
+  assert.equal(fixture.calls.filter(c => c[0] === 'stop').length, 0, 'disposing the bridge is not VPN Stop');
+});
+
+test('NSH surface openUrl handler forwards valid URLs and clash install schemes, and rejects disallowed schemes', () => {
+  const fixture = gatewayFixture();
+  assert.equal(fixture.openUrl('https://example.com/path'), true);
+  assert.equal(fixture.openUrl('clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub'), true);
+  assert.equal(fixture.openUrl('file:///etc/passwd'), false);
+  assert.equal(fixture.openUrl('javascript:alert(1)'), false);
+  assert.deepEqual(fixture.calls.filter(c => c[0] === 'url'), [
+    ['url', 'https://example.com/path'],
+    ['url', 'clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub'],
+  ]);
   fixture.gateway.dispose();
-});
-
-test('NSH prequeued ACK and late result have no effect after idempotent Gateway disposal', async () => {
-  const pending = deferred();
-  const fixture = gatewayFixture({ dispatch: async request => { await pending.promise; return { id: request.id, ok: true }; } });
-  const change = { name: 'request', value: { id: 31, command: 'profiles.list', payload: {} } };
-  fixture.gateway.updateProps([change]);
-  fixture.gateway.updateProps([change]);
-  fixture.gateway.dispose(); fixture.gateway.dispose();
-  assert.equal(fixture.calls.filter(call => call[0] === 'close-command-session').length, 1);
-  assert.deepEqual(fixture.calls.filter(call => call[0] === 'clear-timer'), [['clear-timer', 3], ['clear-timer', 4]]);
-  fixture.timers[2](); fixture.timers[3](); // An already delivered timer may still run after cancellation.
-  const timers = fixture.timers.length;
-  fixture.gateway.updateProps([{ name: 'request', value: { id: 32, command: 'vpn.stop', payload: {} } }]);
-  assert.equal(fixture.timers.length, timers);
-  pending.resolve(); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fixture.events.length, 0, 'No fake ACK or late result can revive a retired owner');
-  assert.equal(fixture.calls.filter(call => call[0] === 'dispatch').length, 1);
-  assert.equal(fixture.calls.some(call => call[0] === 'stop'), false, 'disposing the bridge is not VPN Stop');
-});
-
-test('NSH source-surface or native-node disposal gates a queued ACK before Gateway receives its own disposal', async () => {
-  for (const source of ['surface', 'node']) {
-    const pending = deferred();
-    const fixture = gatewayFixture({ dispatch: async request => { await pending.promise; return { id: request.id, ok: true }; } });
-    fixture.gateway.updateProps([{ name: 'request', value: { id: 31, command: 'profiles.list', payload: {} } }]);
-    if (source === 'surface') fixture.surface.isDisposed = true;
-    else fixture.gateway.node.isDisposed = () => true;
-    assert.equal(fixture.gateway.disposed, false);
-    fixture.timers[2]();
-    assert.equal(fixture.events.length, 0);
-    fixture.gateway.dispose(); pending.resolve(); await new Promise(resolve => setImmediate(resolve));
-    assert.equal(fixture.events.length, 0);
-  }
-});
-
-test('NSH exact retired native registry error closes only this Gateway while surface flags are still live', async () => {
-  const pending = deferred();
-  const fixture = gatewayFixture({ dispatch: async request => { await pending.promise; return { id: request.id, ok: true }; } });
-  const contexts = new Map([[17, { active: true }]]);
-  let lookups = 0;
-  // Effect port for Components.context(handle): registration retirement
-  // removes only the handle; NshSurface.isDisposed and ComponentContent remain live.
-  fixture.surface.emitComponentEvent = (handle) => {
-    lookups++;
-    if (!contexts.get(handle)?.active) {
-      const error = new Error('native component is disposed'); error.code = 'GenericFailure'; throw error;
-    }
-    assert.fail('This fixture must never deliver a fake receipt');
-  };
-  const change = { name: 'request', value: { id: 31, command: 'profiles.list', payload: {} } };
-  fixture.gateway.updateProps([change]); fixture.gateway.updateProps([change]);
-  contexts.delete(17);
-  assert.equal(fixture.surface.isDisposed, false);
-  assert.equal(fixture.gateway.node.isDisposed(), false);
-  assert.doesNotThrow(() => fixture.timers[2]());
-  assert.equal(fixture.gateway.disposed, true);
-  assert.equal(fixture.calls.filter(call => call[0] === 'close-command-session').length, 1);
-  assert.ok(fixture.calls.some(call => call[0] === 'clear-timer' && call[1] === 4));
-  fixture.timers[3]();
-  pending.resolve(); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(lookups, 1, 'the remaining ACK/result cannot touch the retired registry again');
-  assert.equal(fixture.events.length, 0);
-  assert.equal(fixture.calls.some(call => call[0] === 'stop'), false);
-  fixture.gateway.dispose();
-  assert.equal(fixture.calls.filter(call => call[0] === 'close-command-session').length, 1);
-});
-
-test('NSH active emit failures and near-match disposal messages preserve exact thrown identity', () => {
-  for (const message of ['delivery failed', 'prefix native component is disposed',
-    'native component is disposed suffix', 'native component is disposed\nstack',
-    'surface is disposed']) {
-    const fixture = gatewayFixture();
-    const error = new Error(message); error.code = 'GenericFailure';
-    fixture.surface.emitComponentEvent = () => { throw error; };
-    assert.throws(() => fixture.gateway.emit('received', { id: 1 }), actual => actual === error);
-    assert.equal(fixture.gateway.disposed, false);
-    assert.equal(fixture.calls.filter(call => call[0] === 'close-command-session').length, 0);
-    fixture.gateway.dispose();
-  }
 });
 
 test('NSH confirms the original retained VPN operation without submitting it again', async () => {
@@ -2347,7 +2283,7 @@ test('NSH saved configuration followup has a confirmable receipt without repeati
   fixture.host.vpn.requestStartVpn = async options => { fixture.calls.push(['start', options]); await restarted.promise; };
   const save = fixture.dispatch({ id: 40, command: 'vpnOptions.set', payload: { mtu: 1400 } });
   await new Promise(resolve => setImmediate(resolve));
-  const operation = fixture.events.find(event => event[0] === 'operation');
+  const operation = fixture.events.find(event => event[0] === 'core.operation');
   assert.deepEqual(JSON.parse(JSON.stringify(operation[1])), { requestId: 40, action: 'restart' });
   const pending = await fixture.dispatch({ id: 41, command: 'vpn.confirm', payload: { requestId: 40 } });
   assert.equal(pending.data.status, 'pending');
@@ -2377,32 +2313,36 @@ test('NSH gateway close cancels preparation ownership but completes an acquired 
     await committed.promise;
     return { id: request.id, ok: true, effect: { kind: 'restart', owner: '', configRevision: '4', optionsJson: '{}' } };
   } });
-  fixture.gateway.updateProps([{ name: 'request', value: { id: 39, command: 'vpnOptions.set', payload: {} } }]);
-  fixture.gateway.dispose();
+  fixture.events.length = 0;
+  const pendingReq = fixture.gateway.runRequest({ id: 39, command: 'vpnOptions.set', payload: {} });
+  fixture.host.detachSurface();
   committed.resolve();
+  await pendingReq;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(fixture.calls.filter(call => call[0] === 'close-command-session').length, 1);
-  assert.equal(fixture.calls.filter(call => call[0] === 'start').length, 1, 'the committed response effect survives gateway disposal');
-  assert.equal(fixture.events.filter(event => event[0] !== 'operation').length, 0, 'the disposed view receives no late state or receipts');
+  assert.equal(fixture.calls.filter(call => call[0] === 'start').length, 1, 'the committed response effect survives surface detach');
+  assert.equal(fixture.events.length, 0, 'the detached surface receives no late state or receipts');
+  fixture.gateway.dispose();
 });
 
 test('NSH command receipt follows changed metadata and carries a state barrier', async () => {
   const fixture = gatewayFixture();
+  fixture.events.length = 0;
   fixture.native.subscribeState('{"generation":1,"domains":[{"domain":"profiles"}]}');
-  fixture.native.notify('profiles',8);
-  fixture.gateway.updateProps([{ name: 'request', value: { id: 13, command: 'profiles.rename', payload: { name: 'new' } } }]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(fixture.events.map(event => event[0]), ['preferences', 'changed', 'result']);
-  assert.equal(fixture.events[2][1].id, 13);
-  assert.equal(fixture.events[2][1].barrier.required.find(key => key.domain === 'profiles').revision,8);
+  fixture.native.notify('profiles', 8);
+  const result = await fixture.gateway.runRequest({ id: 13, command: 'profiles.rename', payload: { name: 'new' } });
+  assert.deepEqual(fixture.events.map(event => event[0]), ['core.changed']);
+  assert.equal(result.id, 13);
+  assert.equal(result.barrier.required.find(key => key.domain === 'profiles').revision, 8);
   fixture.gateway.dispose();
 });
 
 test('NSH bootstrap failures are visible instead of becoming successful initialization', async () => {
   const fixture = gatewayFixture({ dispatch: async request => ({ id: request.id, ok: false, error: 'profile preparation failed' }) });
+  fixture.events.length = 0;
   fixture.timers[1]();
   await new Promise(resolve => setImmediate(resolve));
-  const failure = fixture.events.find(event => event[0] === 'result')[1];
+  const failure = fixture.events.find(event => event[0] === 'core.result')[1];
   assert.equal(failure.id, 0);
   assert.equal(failure.ok, false);
   assert.equal(failure.error, 'profile preparation failed');

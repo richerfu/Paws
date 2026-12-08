@@ -1,0 +1,28 @@
+[package]
+name = "nsh-harmonyos-runner"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "nsh_platform_harmonyos"
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+backend = { package = "nsh-platform-harmonyos", version = "0.8.0", default-features = false, features = ["editor"] }
+paws-nsh = { path = "../../ui/rust" }
+
+[build-dependencies]
+napi-build-ohos = "1.2"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev.package.taffy]
+opt-level = 3
+
+[workspace]

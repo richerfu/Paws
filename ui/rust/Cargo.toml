@@ -1,0 +1,17 @@
+[package]
+name = "paws-nsh"
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nsh-core = "0.8"
+nsh-base = { version = "0.8", default-features = false, features = ["editor"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+nsh-testing = "0.8"
+nsh-engine = "0.8"
+
+[workspace]

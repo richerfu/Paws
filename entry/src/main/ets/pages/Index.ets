@@ -1,77 +1,37 @@
+import { KeyboardAvoidMode } from "@kit.ArkUI";
 import { NshSurface } from "@nsh/harmonyos";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import BuildProfile from "BuildProfile";
-import pawsUi from "libpaws_ui.so";
 import { describeError } from "../common/Errors";
-import {
-  PawsCoreGateway,
-  PawsHostServices,
-  pawsHost,
-  UiPreferences,
-} from "../components/PawsCoreGateway";
-
-const INITIAL_DOMAINS: string[] = ["config", "status", "summary", "traffic"];
-
-interface DomainQueryParam {
-  domain: string;
-}
-
-interface ColdStartParams {
-  preferences: UiPreferences;
-  initialDomains: Object[];
-}
+import { pawsHost } from "../components/PawsCoreGateway";
 
 @Entry
 @Component
 struct Index {
   private surface: NshSurface = new NshSurface(this.getUIContext());
-  private contentMounted: boolean = false;
   @State loadError: string = "";
   @State loadFailed: boolean = false;
 
   aboutToAppear(): void {
-    const host = pawsHost();
-    this.seedInitialParams(host);
-    this.surface.registerComponent(
-      "paws.core",
-      (handle: number) => {
-        const gateway = new PawsCoreGateway(this.getUIContext(), handle, this.surface, host);
-        this.contentMounted = true;
-        return gateway;
-      },
-    );
+    try {
+      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
+    } catch (_) {}
     this.surface.setErrorHandler((message: string): void => {
-      this.reportError(message, !this.contentMounted || !this.surface.isRunning);
+      this.reportError(message, !this.surface.isRunning);
     });
-    void this.loadBundle();
+    this.startSurface();
   }
 
-  private seedInitialParams(host: PawsHostServices): void {
+  private startSurface(): void {
+    if (this.surface.isDisposed) return;
+    this.loadError = "";
+    this.loadFailed = false;
     try {
-      try {
-        pawsUi.syncPlatformChanges();
-      } catch (_) {}
-      const preferences = JSON.parse(pawsUi.queryUiPreferences()) as UiPreferences;
-      host.applyPreferences(preferences);
-      const initialDomains: Object[] = [];
-      for (const domain of INITIAL_DOMAINS) {
-        const query: DomainQueryParam = { domain };
-        initialDomains.push(
-          JSON.parse(pawsUi.queryLocalRuntimeDomain(JSON.stringify(query))) as Object,
-        );
-      }
-      const params: ColdStartParams = {
-        preferences,
-        initialDomains,
-      };
-      this.surface.setParams(params);
+      pawsHost().attachSurface(this.surface);
+      this.surface.runApp();
+      hilog.info(0x0000, "PawsNsh", "Paws pure-Rust surface started");
     } catch (error) {
-      hilog.warn(
-        0x0000,
-        "PawsNsh",
-        "cold-start initial params skipped %{public}s",
-        describeError(error),
-      );
+      this.reportError(describeError(error), true);
     }
   }
 
@@ -83,20 +43,10 @@ struct Index {
     if (loadFailed) this.loadFailed = true;
   }
 
-  private async loadBundle(): Promise<void> {
-    if (this.surface.isDisposed) return;
-    this.loadError = "";
-    this.loadFailed = false;
-    this.contentMounted = false;
-    try {
-      await this.surface.loadResource("paws.bundle.js");
-      hilog.info(0x0000, "PawsNsh", "Paws bundle accepted by nsh-ohos");
-    } catch (error) {
-      this.reportError(describeError(error), true);
-    }
-  }
-
   aboutToDisappear(): void {
+    try {
+      pawsHost().detachSurface();
+    } catch (_) {}
     this.surface.dispose();
   }
 
@@ -112,7 +62,7 @@ struct Index {
           Text($r("app.string.surface_load_failed"))
             .fontColor($r("sys.color.ohos_id_color_text_primary"));
           Button($r("app.string.surface_retry"))
-            .onClick((): void => { void this.loadBundle(); });
+            .onClick((): void => { this.startSurface(); });
         }
         .padding(24)
         .width("100%")

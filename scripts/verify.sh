@@ -5,22 +5,14 @@ ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 cargo fmt --all -- --check
+cargo fmt --manifest-path ui/rust/Cargo.toml -- --check
+cargo fmt --manifest-path scripts/nsh-harmonyos-runner/Cargo.toml -- --check
 cargo test --workspace --locked
+cargo test --manifest-path ui/rust/Cargo.toml --locked
 python3 scripts/check-architecture.py
 python3 scripts/test-nsh-build-inputs.py
-python3 scripts/test-nsh-build-source.py
 python3 scripts/test-signing-profile.py
 python3 scripts/test-sign-existing-hap.py
-python3 ui/nsh/run-tests.py
-python3 ui/nsh/tests/run-density-tests.py
-python3 ui/nsh/tests/run-workspace-layout-tests.py
-python3 ui/nsh/tests/run-about-tests.py
-python3 ui/nsh/tests/run-activity-tests.py
-python3 ui/nsh/tests/run-refresh-tests.py
-python3 ui/nsh/tests/run-visual-tests.py
-python3 ui/nsh/tests/run-page-error-tests.py
-python3 ui/nsh/tests/run-engine-preview-tests.py
-python3 ui/nsh/tests/run-settings-mtu-tests.py
 node --test scripts/test-vpn-platform.mjs
 python3 scripts/test-benchmark-harmony-vpn.py
 python3 scripts/test-socket-evidence.py
