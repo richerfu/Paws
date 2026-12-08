@@ -14,13 +14,13 @@
 /.appanalyzer
 
 /target
+/ui/rust/target
+/scripts/nsh-harmonyos-runner/target
 .DS_Store
 **/.DS_Store
 
 **/dist
 *.so
-/entry/src/main/resources/rawfile/paws.bundle.js
-/entry/src/main/resources/rawfile/assets/
 /entry/src/main/cpp/types/libnsh_platform_harmonyos/Index.d.ts
 
 /entry/src/main/resources/rawfile/geodata/*

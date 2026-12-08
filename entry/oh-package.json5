@@ -7,7 +7,6 @@
   "license": "MIT",
   "dependencies": {
     "@nsh/harmonyos": "file:../target/ohos/arkts-deps/nsh",
-    "@ohos-rs/ability": "file:../target/ohos/arkts-deps/ability",
     "libpaws_ui.so": "file:./src/main/cpp/types/libpaws_ui",
     "libnsh_platform_harmonyos.so": "file:./src/main/cpp/types/libnsh_platform_harmonyos"
   }

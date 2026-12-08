@@ -1,10 +1,3 @@
-import {
-  AsyncPluginBase,
-  BridgeCallContext,
-  BridgeContextRequirement,
-  BridgePluginHookContext,
-  BridgeTypedValue,
-} from "@ohos-rs/ability";
 import { common } from "@kit.AbilityKit";
 import { vpnExtension } from "@kit.NetworkKit";
 import { notificationManager } from "@kit.NotificationKit";
@@ -35,55 +28,12 @@ interface VpnHostContext {
 const LOG_DOMAIN: number = 0x0000;
 const LOG_TAG: string = "PawsVpn";
 
-const VPN_START_REQUEST_TYPE = "paws.VpnStartRequest";
-const VPN_START_RESPONSE_TYPE = "paws.VpnStartResponse";
-const VPN_STOP_REQUEST_TYPE = "paws.VpnStopRequest";
-const VPN_STOP_RESPONSE_TYPE = "paws.VpnStopResponse";
-const VPN_OWNED_STOP_REQUEST_TYPE = "paws.VpnOwnedStopRequest";
-const VPN_OWNED_STOP_RESPONSE_TYPE = "paws.VpnOwnedStopResponse";
-const VPN_RESTART_REQUEST_TYPE = "paws.VpnRestartRequest";
-const VPN_RESTART_RESPONSE_TYPE = "paws.VpnRestartResponse";
-const VPN_OPERATION_LOOKUP_REQUEST_TYPE = "paws.VpnOperationLookupRequest";
-const VPN_OPERATION_LOOKUP_RESPONSE_TYPE = "paws.VpnOperationLookupResponse";
-const VPN_OPERATION_WAIT_REQUEST_TYPE = "paws.VpnOperationWaitRequest";
-const VPN_OPERATION_WAIT_RESPONSE_TYPE = "paws.VpnOperationWaitResponse";
 const VPN_OPERATION_WAIT_MAX_MS: number = 45000;
 const MAX_RETAINED_VPN_OPERATIONS: number = 16;
 const VPN_COOPERATIVE_STOP_TIMEOUT_MS: number = 3000;
 
 let vpnPluginInstanceSequence: number = 0;
 let vpnOperationChain: Promise<void> = Promise.resolve();
-
-interface VpnStartRequest {
-  requestId: string;
-  optionsJson: string;
-}
-
-interface VpnStopRequest {
-  requestId: string;
-}
-
-interface VpnRestartRequest {
-  requestId: string;
-  expectedSessionId: string;
-  expectedConfigRevision: string;
-  optionsJson: string;
-}
-
-interface VpnOwnedStopRequest {
-  requestId: string;
-  expectedSessionId: string;
-  expectedConfigRevision: string;
-}
-
-interface VpnOperationWaitRequest {
-  operationId: string;
-  waitMs: number;
-}
-
-interface VpnOperationLookupRequest {
-  requestId: string;
-}
 
 export interface VpnOperationLookupResponse {
   status: string;
@@ -113,10 +63,7 @@ interface VpnOperationRecord {
  * first-authorization redispatch and outcome reporting) so the Ability entry
  * stays a thin assembly point.
  */
-export class VpnPlugin extends AsyncPluginBase {
-  readonly id = "paws.vpn";
-  readonly requires: BridgeContextRequirement[] = ["ability"];
-
+export class VpnPlugin {
   private vpnStartRequest: Promise<void> | undefined = undefined;
   private vpnStartOptions: string = "";
   private pendingVpnStartDispatches: Map<string, Promise<void>> = new Map();
@@ -137,15 +84,10 @@ export class VpnPlugin extends AsyncPluginBase {
   private systemSubscriber?: commonEventManager.CommonEventSubscriber;
 
   constructor(installedCallback?: () => void) {
-    super();
     this.installedCallback = installedCallback;
   }
 
-  onInstall(_context: BridgePluginHookContext): void {
-    this.initializeHost();
-  }
-
-  /** The NSH host owns VPN orchestration independently of bridge registration. */
+  /** The NSH host owns VPN orchestration directly from the Ability host. */
   attachHost(context: common.UIAbilityContext): void {
     this.hostDetached = false;
     this.hostContext = { abilityContext: context };
@@ -167,7 +109,10 @@ export class VpnPlugin extends AsyncPluginBase {
     if (this.hostDetached) {
       throw new Error("VPN Ability host has been disposed");
     }
-    return this.hostContext ?? this.getContext();
+    if (!this.hostContext) {
+      throw new Error("VPN Ability host is unavailable");
+    }
+    return this.hostContext;
   }
 
   private initializeHost(): void {
@@ -179,140 +124,8 @@ export class VpnPlugin extends AsyncPluginBase {
     this.startupVpnPreparation = this.prepareVpnForEmulatorDebug();
     this.subscribeToSystemWakeupEvents();
     this.initialized = true;
-    // Debug callers can be waiting since onCreate, before BridgeHost installs
-    // ability plugins. Publish readiness only after the cleanup barrier exists.
+    // Debug callers can be waiting since onCreate before host initialization completes.
     this.installedCallback?.();
-  }
-
-  async invokeAsync(
-    action: string,
-    request: BridgeTypedValue,
-    _context: BridgeCallContext,
-  ): Promise<BridgeTypedValue> {
-    if (action === "start-vpn") {
-      if (request.typeName !== VPN_START_REQUEST_TYPE || typeof request.value !== "object") {
-        throw new Error(`paws.vpn expected ${VPN_START_REQUEST_TYPE}, got ${request.typeName}`);
-      }
-      const payload = request.value as VpnStartRequest;
-      if (typeof payload.requestId !== "string" || typeof payload.optionsJson !== "string") {
-        throw new Error(`paws.vpn invalid start request shape`);
-      }
-      const operationId = this.submitBridgeOperation(
-        payload.requestId,
-        action,
-        payload.optionsJson,
-        (): Promise<void> => this.requestStartVpn(payload.optionsJson),
-      );
-      return { typeName: VPN_START_RESPONSE_TYPE, value: { operationId } };
-    }
-    if (action === "stop-vpn") {
-      if (request.typeName !== VPN_STOP_REQUEST_TYPE || typeof request.value !== "object") {
-        throw new Error(`paws.vpn expected ${VPN_STOP_REQUEST_TYPE}, got ${request.typeName}`);
-      }
-      const payload = request.value as VpnStopRequest;
-      if (typeof payload.requestId !== "string") {
-        throw new Error("paws.vpn invalid stop request shape");
-      }
-      const operationId = this.submitBridgeOperation(
-        payload.requestId,
-        action,
-        "",
-        (): Promise<boolean> => this.requestStopVpn(),
-      );
-      return { typeName: VPN_STOP_RESPONSE_TYPE, value: { operationId } };
-    }
-    if (action === "stop-vpn-if-current") {
-      if (request.typeName !== VPN_OWNED_STOP_REQUEST_TYPE || typeof request.value !== "object") {
-        throw new Error(
-          `paws.vpn expected ${VPN_OWNED_STOP_REQUEST_TYPE}, got ${request.typeName}`,
-        );
-      }
-      const payload = request.value as VpnOwnedStopRequest;
-      if (
-        typeof payload.requestId !== "string" ||
-        typeof payload.expectedSessionId !== "string" ||
-        typeof payload.expectedConfigRevision !== "string"
-      ) {
-        throw new Error("paws.vpn invalid owned stop request shape");
-      }
-      const operationId = this.submitBridgeOperation(
-        payload.requestId,
-        action,
-        `${payload.expectedSessionId}\u0000${payload.expectedConfigRevision}`,
-        (): Promise<boolean> =>
-          this.requestStopVpnIfCurrent(payload.expectedSessionId, payload.expectedConfigRevision),
-      );
-      return { typeName: VPN_OWNED_STOP_RESPONSE_TYPE, value: { operationId } };
-    }
-    if (action === "restart-vpn") {
-      if (request.typeName !== VPN_RESTART_REQUEST_TYPE || typeof request.value !== "object") {
-        throw new Error(`paws.vpn expected ${VPN_RESTART_REQUEST_TYPE}, got ${request.typeName}`);
-      }
-      const payload = request.value as VpnRestartRequest;
-      if (
-        typeof payload.requestId !== "string" ||
-        typeof payload.expectedSessionId !== "string" ||
-        typeof payload.expectedConfigRevision !== "string" ||
-        typeof payload.optionsJson !== "string"
-      ) {
-        throw new Error("paws.vpn invalid restart request shape");
-      }
-      const operationId = this.submitBridgeOperation(
-        payload.requestId,
-        action,
-        `${payload.expectedSessionId}\u0000${payload.expectedConfigRevision}\u0000${payload.optionsJson}`,
-        (): Promise<boolean> =>
-          this.requestRestartVpn(
-            payload.expectedSessionId,
-            payload.expectedConfigRevision,
-            payload.optionsJson,
-          ),
-      );
-      return { typeName: VPN_RESTART_RESPONSE_TYPE, value: { operationId } };
-    }
-    if (action === "lookup-vpn-operation") {
-      if (
-        request.typeName !== VPN_OPERATION_LOOKUP_REQUEST_TYPE ||
-        typeof request.value !== "object"
-      ) {
-        throw new Error(
-          `paws.vpn expected ${VPN_OPERATION_LOOKUP_REQUEST_TYPE}, got ${request.typeName}`,
-        );
-      }
-      const payload = request.value as VpnOperationLookupRequest;
-      if (typeof payload.requestId !== "string" || payload.requestId.length === 0) {
-        throw new Error("paws.vpn invalid operation lookup request shape");
-      }
-      return {
-        typeName: VPN_OPERATION_LOOKUP_RESPONSE_TYPE,
-        value: this.lookupBridgeOperation(payload.requestId),
-      };
-    }
-    if (action === "await-vpn-operation") {
-      if (
-        request.typeName !== VPN_OPERATION_WAIT_REQUEST_TYPE ||
-        typeof request.value !== "object"
-      ) {
-        throw new Error(
-          `paws.vpn expected ${VPN_OPERATION_WAIT_REQUEST_TYPE}, got ${request.typeName}`,
-        );
-      }
-      const payload = request.value as VpnOperationWaitRequest;
-      if (
-        typeof payload.operationId !== "string" ||
-        typeof payload.waitMs !== "number" ||
-        !Number.isInteger(payload.waitMs) ||
-        payload.waitMs < 1 ||
-        payload.waitMs > VPN_OPERATION_WAIT_MAX_MS
-      ) {
-        throw new Error("paws.vpn invalid operation wait request shape");
-      }
-      return {
-        typeName: VPN_OPERATION_WAIT_RESPONSE_TYPE,
-        value: await this.awaitBridgeOperation(payload.operationId, payload.waitMs),
-      };
-    }
-    throw new Error(`Unsupported paws.vpn action '${action}'`);
   }
 
   private submitBridgeOperation(
@@ -463,6 +276,13 @@ export class VpnPlugin extends AsyncPluginBase {
 
   lookupHostOperation(requestId: string): VpnOperationLookupResponse {
     return this.lookupBridgeOperation(requestId);
+  }
+
+  async awaitHostOperation(operationId: string, waitMs: number): Promise<VpnOperationTerminal> {
+    if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > VPN_OPERATION_WAIT_MAX_MS) {
+      throw new Error("paws.vpn invalid operation wait request shape");
+    }
+    return this.awaitBridgeOperation(operationId, waitMs);
   }
 
   async finishHostOperation(operationId: string): Promise<VpnOperationTerminal> {

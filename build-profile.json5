@@ -41,10 +41,6 @@
           ]
         }
       ]
-    },
-    {
-      "name": "native_ability",
-      "srcPath": "./target/ohos/arkts-deps/ability"
     }
   ]
 }

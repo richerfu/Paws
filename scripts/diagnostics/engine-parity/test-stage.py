@@ -40,25 +40,22 @@ class StageTests(unittest.TestCase):
             'products': [{'name': 'default', 'signingConfig': 'private'}]}})
         dep = self.root / 'target/ohos/arkts-deps/nsh/oh-package.json5'
         dep.parent.mkdir(parents=True)
-        dep.write_text('{}\n')
-        self.write('target/ohos/arkts-deps/ability/oh-package.json5', {'name': '@ohos-rs/ability'})
+        dep.write_text('{"name": "@nsh/harmonyos"}\n')
         self.write('target/ohos/arkts-source-inputs.json', {'packages': [{
             'name': '@nsh/harmonyos', 'stagedRoot': 'target/ohos/arkts-deps/nsh',
             'files': {'oh-package.json5': {'stagedSha256': stage.file_hash(dep)}}}]})
         self.hap = Path(self.temp.name) / 'normal.hap'
         self.payload = {'module.json': json.dumps({'app': {'bundleName': 'com.richerfu.paws', 'debug': True}}).encode(),
-                        'resources/rawfile/paws.bundle.js': b'actual-ui-artifact-placeholder-for-file-test',
                         'resources/rawfile/geodata/fixture.dat': b'geodata'}
-        for name in ('libpaws_ui.so', 'libnsh_platform_harmonyos.so', 'libclash.so', 'libsingbox.so', 'libnative_ability.so'):
+        for name in ('libpaws_ui.so', 'libnsh_platform_harmonyos.so', 'libclash.so', 'libsingbox.so'):
             self.payload[f'libs/arm64-v8a/{name}'] = f'not-an-ELF:{name}'.encode()
         self.pack(self.hap)
         self.manifest = {'hapBuildMode': 'debug', 'diagnosticBypass': False, 'wireCapture': False,
             'signedHapSha256': stage.file_hash(self.hap), 'buildFingerprint': 'normal-test-build',
             'nativeLibraries': {Path(name).name: {'packagedSha256': stage.digest(data),
                 'loadSegmentsMatchCompiledLibrary': True} for name, data in self.payload.items() if name.endswith('.so')},
-            'uiRuntime': {'bundle': {'packagedSha256': stage.digest(self.payload['resources/rawfile/paws.bundle.js']),
-                'matchesCompiledBundle': True}, 'arktsSources': {
-                    'manifestSha256': stage.file_hash(self.root / 'target/ohos/arkts-source-inputs.json')}}}
+            'uiRuntime': {'arktsSources': {
+                'manifestSha256': stage.file_hash(self.root / 'target/ohos/arkts-source-inputs.json')}}}
         self.manifest_path = Path(self.temp.name) / 'manifest.json'
         self.save_manifest()
         self.out = self.root / 'target/engine-parity' / NONCE
@@ -87,8 +84,7 @@ class StageTests(unittest.TestCase):
         self.assertEqual(result['status'], 'staged-not-built-not-signed-not-installed')
         self.assertIn('this.hostServices = installPawsHost(this.context);', (self.out / stage.ENTRY).read_text())
         self.assertNotIn('personalCore', (self.out / stage.ENTRY).read_text())
-        self.assertEqual((self.out / 'entry/src/main/resources/rawfile/paws.bundle.js').read_bytes(),
-                         self.payload['resources/rawfile/paws.bundle.js'])
+        self.assertFalse((self.out / 'entry/src/main/resources/rawfile/paws.bundle.js').exists())
         self.assertEqual(stage.verify(self.out, self.hap)['hapPayloadVerified'], True)
         self.assertEqual(len(result['stageDifferences']), 13)
         self.assertEqual(result['uiErrorProbe']['enabled'], False)
@@ -97,7 +93,7 @@ class StageTests(unittest.TestCase):
         for relative in (stage.GATEWAY, stage.AUTOMATION, stage.ENTRY):
             self.assertNotIn('EngineParityUiError', (self.out / relative).read_text())
         native = json.loads((self.out / 'entry/build-profile.json5').read_text())['buildOption']['nativeLib']
-        self.assertEqual(native['filter']['select'], [{'package': '@ohos-rs/ability', 'excludePattern': ['**/libnative_ability.so']}])
+        self.assertNotIn('filter', native)
         self.assertEqual(native['debugSymbol']['strip'], False)
 
     def test_optional_ui_error_probe_uses_real_request_catch_and_exact_normal_payload(self):
@@ -122,8 +118,8 @@ class StageTests(unittest.TestCase):
 
     def test_optional_ui_error_hook_rejects_changed_request_try_span(self):
         path = self.root / stage.GATEWAY
-        path.write_text(path.read_text().replace("    const query = request.command === 'state.query';\n    try {\n",
-                                                "    const query = request.command === 'state.query';\n    try { /* changed */\n"))
+        path.write_text(path.read_text().replace('    const query = request.command === "state.query";\n    try {\n',
+                                                '    const query = request.command === "state.query";\n    try { /* changed */\n'))
         with self.assertRaisesRegex(ValueError, 'optional one-shot failure'):
             self.prepare(ui_error_probe=True)
         self.assertFalse((self.out / 'engine-parity-manifest.json').exists())
@@ -170,8 +166,8 @@ class StageTests(unittest.TestCase):
             self.manifest[key] = original
         self.assertFalse(self.out.exists())
 
-    def test_reject_native_or_bundle_hash_mismatch(self):
-        for proof in (self.manifest['nativeLibraries']['libclash.so'], self.manifest['uiRuntime']['bundle']):
+    def test_reject_native_or_legacy_artifact_mismatch(self):
+        for proof in (self.manifest['nativeLibraries']['libclash.so'], self.manifest['nativeLibraries']['libnsh_platform_harmonyos.so']):
             original = proof['packagedSha256']
             proof['packagedSha256'] = '0' * 64
             self.save_manifest()
@@ -187,7 +183,7 @@ class StageTests(unittest.TestCase):
 
     def test_reject_har_attestation_drift(self):
         path = self.root / 'target/ohos/arkts-deps/nsh/oh-package.json5'
-        path.write_text('{"changed":true}')
+        path.write_text('{"name":"@nsh/harmonyos","changed":true}')
         with self.assertRaisesRegex(ValueError, 'HAR inputs changed'):
             self.prepare()
 

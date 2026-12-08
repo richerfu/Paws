@@ -1,4 +1,3 @@
-import { ComponentContent, UIContext } from "@kit.ArkUI";
 import { ConfigurationConstant, common } from "@kit.AbilityKit";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { fileIo, picker } from "@kit.CoreFileKit";
@@ -6,13 +5,23 @@ import { util } from "@kit.ArkTS";
 import { generateBarcode, scanBarcode, scanCore } from "@kit.ScanKit";
 import { image } from "@kit.ImageKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { NshNativeProperty, NshSurface } from "libnsh_platform_harmonyos.so";
+import { NshHostReply, NshSurface } from "@nsh/harmonyos";
 import pawsUi, { UiCommandSession } from "libpaws_ui.so";
 import window from "@ohos.window";
 import { VpnPlugin } from "../plugins/VpnPlugin";
 import { ExportPlugin } from "../plugins/ExportPlugin";
 import { describeError, describeUserError } from "../common/Errors";
-import { createGatewayNode } from "./PawsGatewayNode";
+
+const INITIAL_DOMAINS: string[] = ["config", "status", "summary", "traffic"];
+
+interface DomainQueryParam {
+  domain: string;
+}
+
+interface ColdStartParams {
+  preferences: UiPreferences;
+  initialDomains: Object[];
+}
 
 interface UiRequest {
   id: number;
@@ -86,9 +95,6 @@ interface VpnReceipt {
   result: boolean;
   error: string;
 }
-interface UiReceived {
-  id: number;
-}
 interface UiOperation {
   requestId: number;
   action: string;
@@ -133,6 +139,12 @@ export class PawsHostServices {
   private mainWindow?: window.Window;
   private requestedBarDark?: boolean;
   private barUpdates: Promise<void> = Promise.resolve();
+  private surface?: NshSurface;
+  private surfaceSession?: PawsCommandSession;
+  private surfaceToken: number = 0;
+  private retryTimer: number = -1;
+  private publishedPreferences: string = "";
+  private pendingChanges?: StateChanged;
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -140,9 +152,359 @@ export class PawsHostServices {
   }
 
   dispose(): void {
+    this.detachSurface();
     this.closed = true;
     this.mainWindow = undefined;
     this.vpn.detachHost();
+  }
+
+  attachSurface(surface: NshSurface): void {
+    this.ensureActive();
+    this.detachSurface();
+    const token = ++this.surfaceToken;
+    const session = new PawsCommandSession();
+    session.onOperation = (requestId: number, action: string): void => {
+      this.sendSurface("core.operation", { requestId, action } as UiOperation, token);
+    };
+    this.surface = surface;
+    this.surfaceSession = session;
+    this.publishedPreferences = "";
+    this.pendingChanges = undefined;
+
+    surface.setOpenUrlHandler((uri: string): boolean => {
+      const install = uri.match(/^clash:\/\/install-config\?url=([^&]+)$/);
+      let clashInstall = false;
+      if (install !== null) {
+        try {
+          clashInstall = /^https?:\/\//.test(decodeURIComponent(install[1]));
+        } catch (_) {
+          clashInstall = false;
+        }
+      }
+      if (!/^https?:\/\//.test(uri) && !clashInstall) {
+        return false;
+      }
+      void this.context.openLink(uri).catch((error: Error): void => {
+        hilog.warn(0x0000, "PawsNsh", "open link failed %{public}s", describeError(error));
+      });
+      return true;
+    });
+
+    surface.handle(
+      "core.init",
+      (_data: string | number | boolean | object | null, reply: NshHostReply): void => {
+        if (!this.isSurfaceActive(token)) {
+          reply.reject("Surface session is closed");
+          return;
+        }
+        try {
+          reply.resolve(this.buildColdStartParams() as object);
+        } catch (error) {
+          reply.reject(describeUserError(error));
+        }
+      },
+    );
+
+    const handleRequest = (
+      data: string | number | boolean | object | null,
+      reply: NshHostReply,
+    ): void => {
+      void this.handleSurfaceRequest(data, reply, token);
+    };
+    surface.handle("core.command", handleRequest);
+    surface.handle("core.subscribe", handleRequest);
+    surface.handle("core.query", handleRequest);
+
+    try {
+      const params = this.buildColdStartParams();
+      surface.setParams(params as object);
+      this.sendSurface("core.init", params as object, token);
+      this.publishedPreferences = JSON.stringify(params.preferences);
+      this.sendSurface("core.preferences", params.preferences as object, token);
+    } catch (error) {
+      hilog.warn(
+        0x0000,
+        "PawsNsh",
+        "cold-start initial params skipped %{public}s",
+        describeError(error),
+      );
+    }
+
+    setTimeout((): void => {
+      void this.observe(token);
+    }, 0);
+    setTimeout((): void => {
+      void this.runBootstrap(token);
+    }, 0);
+  }
+
+  detachSurface(): void {
+    this.surfaceToken += 1;
+    if (this.retryTimer >= 0) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = -1;
+    }
+    const surface = this.surface;
+    this.surface = undefined;
+    if (surface) {
+      for (const name of ["core.init", "core.command", "core.subscribe", "core.query"]) {
+        try {
+          surface.removeHandler(name);
+        } catch (_) {}
+      }
+      try {
+        surface.setOpenUrlHandler(undefined);
+      } catch (_) {}
+    }
+    const session = this.surfaceSession;
+    this.surfaceSession = undefined;
+    if (session) {
+      try {
+        session.close();
+      } catch (_) {}
+    }
+    this.publishedPreferences = "";
+    this.pendingChanges = undefined;
+    try {
+      pawsUi.cancelUiRevisionWait();
+    } catch (_) {}
+  }
+
+  refreshAppearance(): void {
+    if (this.closed || !this.surface || this.surface.isDisposed) {
+      return;
+    }
+    this.publishedPreferences = "";
+    this.publishPreferences(this.surfaceToken);
+  }
+
+  private isSurfaceActive(token: number): boolean {
+    return (
+      !this.closed &&
+      token === this.surfaceToken &&
+      this.surface !== undefined &&
+      !this.surface.isDisposed &&
+      this.surfaceSession !== undefined
+    );
+  }
+
+  private buildColdStartParams(): ColdStartParams {
+    try {
+      pawsUi.syncPlatformChanges();
+    } catch (_) {}
+    const preferences = JSON.parse(pawsUi.queryUiPreferences()) as UiPreferences;
+    this.applyPreferences(preferences);
+    const initialDomains: Object[] = [];
+    for (const domain of INITIAL_DOMAINS) {
+      const query: DomainQueryParam = { domain };
+      initialDomains.push(
+        JSON.parse(pawsUi.queryLocalRuntimeDomain(JSON.stringify(query))) as Object,
+      );
+    }
+    return {
+      preferences,
+      initialDomains,
+    };
+  }
+
+  private sendSurface(name: string, data: object, token: number): void {
+    if (!this.isSurfaceActive(token)) {
+      return;
+    }
+    try {
+      this.surface?.send(name, data);
+    } catch (error) {
+      hilog.warn(0x0000, "PawsNsh", "surface send %{public}s failed %{public}s", name, describeError(error));
+    }
+  }
+
+  private async runBootstrap(token: number): Promise<void> {
+    if (!this.isSurfaceActive(token) || !this.surfaceSession) {
+      return;
+    }
+    const bootstrap: UiRequest = { id: 0, command: "bootstrap", payload: new Object() };
+    try {
+      const result = await this.dispatch(bootstrap, this.surfaceSession);
+      if (!result.ok) {
+        this.sendSurface("core.result", result as object, token);
+      }
+      if (this.isSurfaceActive(token) && this.surfaceSession) {
+        this.publishChanges(this.surfaceSession, token);
+      }
+    } catch (error) {
+      this.sendSurface(
+        "core.result",
+        { id: 0, ok: false, error: describeUserError(error) } as UiResult as object,
+        token,
+      );
+    }
+  }
+
+  private async handleSurfaceRequest(
+    data: string | number | boolean | object | null,
+    reply: NshHostReply,
+    token: number,
+  ): Promise<void> {
+    const request = (
+      typeof data === "object" && data !== null ? data : new Object()
+    ) as UiRequest;
+    if (!this.isSurfaceActive(token) || !this.surfaceSession) {
+      reply.resolve({
+        id: Number.isSafeInteger(request?.id) ? request.id : 0,
+        ok: false,
+        error: "Surface session is closed",
+      } as UiResult as object);
+      return;
+    }
+    if (!Number.isSafeInteger(request.id) || request.id < 0 || typeof request.command !== "string") {
+      reply.resolve({ id: 0, ok: false, error: "Invalid UI request" } as UiResult as object);
+      return;
+    }
+    const result = await this.executeSurfaceRequest(request, this.surfaceSession, token);
+    reply.resolve(result as object);
+  }
+
+  private async executeSurfaceRequest(
+    request: UiRequest,
+    session: PawsCommandSession,
+    token: number,
+  ): Promise<UiResult> {
+    let result: UiResult;
+    const subscribe = request.command === "state.subscribe";
+    const query = request.command === "state.query";
+    try {
+      if (subscribe) {
+        const change = JSON.parse(
+          session.commands.subscribeState(JSON.stringify(request.payload)),
+        ) as StateChanged;
+        this.emitChanged(change, token);
+        result = { id: request.id, ok: true, data: change };
+      } else {
+        result = await this.dispatch(request, session);
+      }
+    } catch (error) {
+      result = { id: request.id, ok: false, error: describeUserError(error) };
+    }
+    if (!this.isSurfaceActive(token)) {
+      return result;
+    }
+    if (!subscribe && !query) {
+      try {
+        this.publishPreferences(token);
+        const critical =
+          request.command === "vpn.stop" ||
+          request.command === "vpn.recover" ||
+          request.command === "profiles.cancelImport";
+        const observation = this.publishChanges(session, token, critical);
+        if (result.ok) {
+          result.barrier = observation.barrier;
+        }
+      } catch (error) {
+        // The operation already completed. A failed read cannot turn a saved
+        // mutation into an apparent failure which the user might resubmit.
+        if (result.ok) {
+          result.stateRefreshError = `Operation completed, but state refresh failed: ${describeUserError(error)}`;
+        }
+      }
+    }
+    const queryChars = session.takeQueryResponseChars(request.id);
+    if (query && queryChars >= 64 * 1024) {
+      const payload = request.payload as StateQueryPayload;
+      hilog.info(
+        0x0000,
+        "PawsNsh",
+        "domain %{public}s group %{public}s result prepared %{public}d chars",
+        payload.domain,
+        payload.groupKey ?? "",
+        queryChars,
+      );
+    }
+    return result;
+  }
+
+  private publishPreferences(token: number): void {
+    if (!this.isSurfaceActive(token)) {
+      return;
+    }
+    const started = Date.now();
+    const json = pawsUi.queryUiPreferences();
+    const elapsed = Date.now() - started;
+    if (elapsed >= 16) {
+      hilog.warn(0x0000, "PawsNsh", "preferences query blocked host for %{public}d ms", elapsed);
+    }
+    if (json === this.publishedPreferences) {
+      return;
+    }
+    const preferences = JSON.parse(json) as UiPreferences;
+    this.applyPreferences(preferences);
+    this.publishedPreferences = json;
+    this.sendSurface("core.preferences", preferences as object, token);
+  }
+
+  private emitChanged(change: StateChanged, token: number = this.surfaceToken): void {
+    const previous = this.pendingChanges;
+    const versions = new Map<string, DomainRevision>();
+    if (previous?.generation === change.generation) {
+      for (const item of previous.changes) {
+        versions.set(`${item.domain}\u0000${item.groupKey ?? ""}`, item);
+      }
+    }
+    for (const item of change.changes) {
+      versions.set(`${item.domain}\u0000${item.groupKey ?? ""}`, item);
+    }
+    const pending: StateChanged = {
+      generation: change.generation,
+      revision: change.revision,
+      changes: Array.from(versions.values()),
+    };
+    this.pendingChanges = pending;
+    if (pending.changes.length) {
+      this.sendSurface("core.changed", pending as object, token);
+    }
+    this.pendingChanges = undefined;
+  }
+
+  private publishChanges(
+    session: PawsCommandSession,
+    token: number,
+    criticalOnly: boolean = false,
+  ): StateObservation {
+    // Only metadata is copied synchronously. Domain reads are explicit async
+    // queries, so a pending rules load cannot hold up Stop or cancellation.
+    const observation = JSON.parse(session.commands.observeState(criticalOnly)) as StateObservation;
+    this.emitChanged(observation.change, token);
+    return observation;
+  }
+
+  private async observe(token: number): Promise<void> {
+    if (!this.isSurfaceActive(token) || !this.surfaceSession) {
+      return;
+    }
+    const session = this.surfaceSession;
+    try {
+      this.publishPreferences(token);
+      let revision = String(this.publishChanges(session, token).change.revision);
+      while (this.isSurfaceActive(token)) {
+        const observed = await pawsUi.waitForUiRevision(revision);
+        if (this.isSurfaceActive(token)) {
+          this.publishPreferences(token);
+          if (observed !== revision) {
+            revision = String(this.publishChanges(session, token).change.revision);
+          }
+        }
+      }
+    } catch (error) {
+      if (this.isSurfaceActive(token)) {
+        this.sendSurface(
+          "core.result",
+          { id: 0, ok: false, error: describeUserError(error) } as UiResult as object,
+          token,
+        );
+        this.retryTimer = setTimeout((): void => {
+          void this.observe(token);
+        }, 1000);
+      }
+    }
   }
 
   attachMainWindow(mainWindow: window.Window): void {
@@ -495,279 +857,4 @@ export function pawsHost(): PawsHostServices {
   }
   currentHost.ensureActive();
   return currentHost;
-}
-
-/** A zero-size NSH native component carrying typed commands and observable state. */
-export class PawsCoreGateway {
-  node: ComponentContent<Object>;
-  private readonly surface: NshSurface;
-  private readonly handle: number;
-  private readonly host: PawsHostServices;
-  private disposed: boolean = false;
-  private lastRequest: number = -1;
-  private retryTimer: number = -1;
-  private readonly receiptTimers: Set<number> = new Set();
-  private publishedPreferences: string = "";
-  private pendingChanges?: StateChanged;
-  private readonly session: PawsCommandSession = new PawsCommandSession();
-
-  constructor(context: UIContext, handle: number, surface: NshSurface, host: PawsHostServices) {
-    this.surface = surface;
-    this.handle = handle;
-    this.host = host;
-    this.session.onOperation = (requestId: number, action: string): void => {
-      this.emit("operation", { requestId, action } as UiOperation);
-    };
-    this.node = createGatewayNode(context);
-    hilog.info(0x0000, "PawsNsh", "core gateway mounted handle %{public}d", handle);
-    surface.setComponentSize(handle, 0, 0);
-    // The initial native mount must finish before event handlers receive state.
-    setTimeout((): void => {
-      void this.observe();
-    }, 0);
-    setTimeout((): void => {
-      if (!this.disposed) {
-        const bootstrap: UiRequest = { id: 0, command: "bootstrap", payload: new Object() };
-        void this.host
-          .dispatch(bootstrap, this.session)
-          .then(async (result: UiResult): Promise<void> => {
-            if (!result.ok) {
-              this.emit("result", result);
-            }
-            if (!this.disposed) {
-              this.publishChanges();
-            }
-          })
-          .catch((error: Error): void => {
-            this.emit("result", { id: 0, ok: false, error: describeUserError(error) } as UiResult);
-          });
-      }
-    }, 0);
-  }
-
-  updateProps(changes: NshNativeProperty[]): void {
-    if (this.disposed || this.surface.isDisposed || this.node.isDisposed()) {
-      return;
-    }
-    for (const change of changes) {
-      if (change.name !== "request" || change.removed || change.value === null) {
-        continue;
-      }
-      const request = change.value as UiRequest;
-      if (
-        !Number.isSafeInteger(request.id) ||
-        request.id < 0 ||
-        typeof request.command !== "string"
-      ) {
-        continue;
-      }
-      // Initial native props can precede event-listener installation in the
-      // same mount batch. A receipt goes out on the next ArkTS turn, without
-      // waiting for command completion or serializing Stop behind Start.
-      const receiptTimer = setTimeout((): void => {
-        this.receiptTimers.delete(receiptTimer);
-        if (this.disposed || this.surface.isDisposed || this.node.isDisposed()) {
-          return;
-        }
-        this.emit("received", { id: request.id } as UiReceived);
-      }, 0);
-      this.receiptTimers.add(receiptTimer);
-      if (request.id <= this.lastRequest) {
-        continue;
-      }
-      this.lastRequest = request.id;
-      // Stop must reach the lifecycle owner while an earlier Start is pending.
-      // Rust and the VPN host own ordering through revision and intent fences.
-      if (request.command === "state.subscribe") {
-        // Initial props may precede the changed listener in the native mount.
-        setTimeout((): void => {
-          void this.runRequest(request);
-        }, 0);
-      } else {
-        void this.runRequest(request);
-      }
-    }
-  }
-
-  private async runRequest(request: UiRequest): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-    let result: UiResult;
-    const subscribe = request.command === "state.subscribe";
-    const query = request.command === "state.query";
-    try {
-      if (subscribe) {
-        const change = JSON.parse(
-          this.session.commands.subscribeState(JSON.stringify(request.payload)),
-        ) as StateChanged;
-        this.emitChanged(change);
-        result = { id: request.id, ok: true, data: change };
-      } else {
-        result = await this.host.dispatch(request, this.session);
-      }
-    } catch (error) {
-      result = { id: request.id, ok: false, error: describeUserError(error) };
-    }
-    if (this.disposed) {
-      return;
-    }
-    if (!subscribe && !query) {
-      try {
-        this.publishPreferences();
-        const critical =
-          request.command === "vpn.stop" ||
-          request.command === "vpn.recover" ||
-          request.command === "profiles.cancelImport";
-        const observation = this.publishChanges(critical);
-        if (result.ok) {
-          result.barrier = observation.barrier;
-        }
-      } catch (error) {
-        // The operation already completed. A failed read cannot turn a saved
-        // mutation into an apparent failure which the user might resubmit.
-        if (result.ok) {
-          result.stateRefreshError = `Operation completed, but state refresh failed: ${describeUserError(error)}`;
-        }
-      }
-    }
-    const queryChars = this.session.takeQueryResponseChars(request.id);
-    const emittedAt = Date.now();
-    this.emit("result", result);
-    const emitDuration = Date.now() - emittedAt;
-    if (query && (emitDuration >= 16 || queryChars >= 64 * 1024)) {
-      const payload = request.payload as StateQueryPayload;
-      hilog.info(
-        0x0000,
-        "PawsNsh",
-        "domain %{public}s group %{public}s result emitted %{public}d chars in %{public}d ms",
-        payload.domain,
-        payload.groupKey ?? "",
-        queryChars,
-        emitDuration,
-      );
-    } else if (emitDuration >= 16) {
-      hilog.warn(
-        0x0000,
-        "PawsNsh",
-        "command %{public}s result emit blocked host for %{public}d ms",
-        request.command,
-        emitDuration,
-      );
-    }
-  }
-
-  dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    for (const timer of this.receiptTimers) {
-      clearTimeout(timer);
-    }
-    this.receiptTimers.clear();
-    this.session.close();
-    if (this.retryTimer >= 0) {
-      clearTimeout(this.retryTimer);
-    }
-    pawsUi.cancelUiRevisionWait();
-    if (!this.node.isDisposed()) {
-      this.node.dispose();
-    }
-  }
-
-  private emit(name: string, data: Object): void {
-    if (this.disposed || this.surface.isDisposed || this.node.isDisposed()) {
-      return;
-    }
-    try {
-      this.surface.emitComponentEvent(this.handle, name, data);
-    } catch (error) {
-      // The native handle can retire before its queued JS dispose callback.
-      // Surface flags describe the whole surface, not this component registry.
-      if (error instanceof Error && error.message === "native component is disposed") {
-        this.dispose();
-        return;
-      }
-      throw error as Error;
-    }
-  }
-
-  private publishPreferences(): void {
-    if (this.disposed) {
-      return;
-    }
-    const started = Date.now();
-    const json = pawsUi.queryUiPreferences();
-    const elapsed = Date.now() - started;
-    if (elapsed >= 16) {
-      hilog.warn(0x0000, "PawsNsh", "preferences query blocked host for %{public}d ms", elapsed);
-    }
-    if (json === this.publishedPreferences) {
-      return;
-    }
-    const preferences = JSON.parse(json) as UiPreferences;
-    this.host.applyPreferences(preferences);
-    this.publishedPreferences = json;
-    this.emit("preferences", preferences);
-  }
-
-  private emitChanged(change: StateChanged): void {
-    const previous = this.pendingChanges;
-    const versions = new Map<string, DomainRevision>();
-    if (previous?.generation === change.generation) {
-      for (const item of previous.changes) {
-        versions.set(`${item.domain}\u0000${item.groupKey ?? ""}`, item);
-      }
-    }
-    for (const item of change.changes) {
-      versions.set(`${item.domain}\u0000${item.groupKey ?? ""}`, item);
-    }
-    const pending: StateChanged = {
-      generation: change.generation,
-      revision: change.revision,
-      changes: Array.from(versions.values()),
-    };
-    this.pendingChanges = pending;
-    if (pending.changes.length) {
-      this.emit("changed", pending);
-    }
-    this.pendingChanges = undefined;
-  }
-
-  private publishChanges(criticalOnly: boolean = false): StateObservation {
-    // Only metadata is copied synchronously. Domain reads are explicit async
-    // queries, so a pending rules load cannot hold up Stop or cancellation.
-    const observation = JSON.parse(
-      this.session.commands.observeState(criticalOnly),
-    ) as StateObservation;
-    this.emitChanged(observation.change);
-    return observation;
-  }
-
-  private async observe(): Promise<void> {
-    if (this.disposed) {
-      return;
-    }
-    try {
-      this.publishPreferences();
-      let revision = String(this.publishChanges().change.revision);
-      while (!this.disposed) {
-        const observed = await pawsUi.waitForUiRevision(revision);
-        if (!this.disposed) {
-          this.publishPreferences();
-          if (observed !== revision) {
-            revision = String(this.publishChanges().change.revision);
-          }
-        }
-      }
-    } catch (error) {
-      if (!this.disposed) {
-        this.emit("result", { id: 0, ok: false, error: describeUserError(error) } as UiResult);
-        this.retryTimer = setTimeout((): void => {
-          void this.observe();
-        }, 1000);
-      }
-    }
-  }
 }
