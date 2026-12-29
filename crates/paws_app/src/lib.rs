@@ -106,12 +106,21 @@ impl Application {
             #[serde(flatten)]
             projection: paws_core::RuntimeDomainProjection,
         }
-        let projection = self
+        let result = self
             .core
             .refresh_and_query_runtime_domain_with_guard(key.clone(), || {
                 self.observation.validate(query.generation, &key).is_ok()
             })
-            .await?;
+            .await;
+        // A stop or restart can invalidate an in-flight read. Discard that
+        // sample and return the current snapshot to the still-subscribed view.
+        let projection = match result {
+            Err(PawsError::ObsoleteEngineObservation) => {
+                self.observation.validate(query.generation, &key)?;
+                self.core.query_runtime_domain(key.clone())?
+            }
+            result => result?,
+        };
         let json = serde_json::to_string(&Reply {
             generation: query.generation,
             projection,

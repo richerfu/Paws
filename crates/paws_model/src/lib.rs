@@ -722,6 +722,8 @@ pub enum PawsError {
     InvalidJson(String),
     #[error("vpn is not running")]
     VpnNotRunning,
+    #[error("engine observation belongs to an obsolete session")]
+    ObsoleteEngineObservation,
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
     #[error("rule not found: {0}")]
