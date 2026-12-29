@@ -50,6 +50,8 @@ ownership, configuration revisions, disposal and acceptance requirements.
   provider refresh, GEOIP, GEOSITE, and ASN data.
 - **VPN and DNS**: HarmonyOS `VpnExtensionAbility`, userspace TCP/UDP forwarding,
   in-TUN DNS handling, cache diagnostics, and process-network protection.
+- [Per-profile overrides](docs/network-overrides.md) for VPN routes, DNS, static
+  hosts, ordered rules and local JavaScript, with preview and confirmation.
 - **HarmonyOS integration**: one system continuous-task notification, service
   card, Live View, per-application VPN allow/bypass lists, lifecycle journal,
   and bounded process/exit evidence.
