@@ -8,6 +8,7 @@ pub const DEFAULT_CHINA_DNS_POLICY_MATCHER: &str = "geosite:cn";
 pub const DEFAULT_GLOBAL_DNS_POLICY_MATCHER: &str = "geosite:geolocation-!cn";
 pub const DEFAULT_MIXED_PORT: u16 = 7890;
 pub const DEFAULT_CONTROLLER_PORT: u16 = 9090;
+pub const MESH_PREFIX: &str = "PAWS-MESH-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,6 +123,9 @@ impl TryFrom<&str> for VpnStack {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VpnOptions {
+    /// Derived at runtime. Never persist the automatic exemption in user app lists.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_easy_tier: bool,
     #[serde(default)]
     pub engine: VpnEngine,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -207,6 +211,7 @@ impl Default for VpnOptions {
     fn default() -> Self {
         Self {
             engine: VpnEngine::Auto,
+            bypass_easy_tier: false,
             trusted_applications: Vec::new(),
             blocked_applications: Vec::new(),
             addresses: default_vpn_addresses(),

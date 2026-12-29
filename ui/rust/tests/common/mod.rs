@@ -726,7 +726,7 @@ impl MockHost {
                             "options":{
                                 "network":{"enabled":false,"ipv6":false,"routes":"","addresses":"","tcpConcurrent":false,"unifiedDelay":false,"hosts":""},
                                 "dns":{"enabled":false,"mode":"","fakeIpRange":"","fakeIpFilter":"","bootstrap":"","proxyServers":"","directServers":"","ipv6":false,"preferH3":false,"respectRules":false,"fallbackDomains":"","fallbackCidrs":""},
-                                "scripts":[]
+                                "scripts":[],"mesh":[]
                             },
                             "resolver":{"enabled":false,"upstreams":"1.1.1.1","fallbacks":"","policy":""},
                             "rules":"DOMAIN,local.test,DIRECT"

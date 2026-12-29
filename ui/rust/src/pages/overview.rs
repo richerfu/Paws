@@ -400,6 +400,13 @@ pub fn dashboard_page() -> AnyElement {
                                     c.map(|x| x.mode.clone()).unwrap_or_default()
                                 });
                                 if m != cur {
+                                    if m != "rule" && u_mode.client.with_config_untracked(|c| c.is_some_and(|c| c.vpn_options.bypass_easy_tier)) {
+                                        u_mode.client.push_notice(u_mode.tr(
+                                            "组网需要规则模式。请先在「配置覆写 → 组网」停用服务。",
+                                            "Mesh needs rule mode. Disable the services in Overrides → Mesh first.",
+                                        ));
+                                        return;
+                                    }
                                     let c = u_mode.client.clone();
                                     let zh_mode = match m.as_str() {
                                         "rule" => "规则",
@@ -548,6 +555,9 @@ pub fn dashboard_page() -> AnyElement {
                     move || {
                         u_pe.client.with_status(|st| {
                             st.and_then(|s| s.network_protect_error.clone())
+                                .map(|err| if err.contains("VPN extension did not reach a terminal state") {
+                                    u_pe.tr("系统 VPN 启动超时，请检查 VPN 授权和设备支持情况。","System VPN startup timed out. Check permission and device support.")
+                                } else {err})
                                 .filter(|e| !e.is_empty())
                                 .unwrap_or_default()
                         })

@@ -572,7 +572,7 @@ pub fn settings_page() -> AnyElement {
                 let go = u.clone();
                 page_col = page_col.child(action_button(ActionProps {
                     id: Some("network-overrides".into()),
-                    label: u.tr("配置覆写 · 路由、DNS、规则与脚本", "Overrides · Routes, DNS, rules & scripts"),
+                    label: u.tr("配置覆写 · 路由、DNS、规则、脚本与组网", "Overrides · Routes, DNS, rules, scripts & mesh"),
                     icon: Some(IconName::Layers),
                     fill: true,
                     on_press: Rc::new(move || go.navigate(Page::Overrides, None)),

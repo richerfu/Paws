@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
 
+mod mesh;
+
 const READ: &str = "settings.overrides";
 const PREVIEW: &str = "settings.previewOverrides";
 const APPLY: &str = "settings.applyOverrides";
@@ -32,6 +34,9 @@ struct Edit {
     data: Signal<Value>,
     section: Signal<String>,
     script: Signal<usize>,
+    service: Signal<usize>,
+    importing: Signal<bool>,
+    snippet: Signal<String>,
     update: Signal<u64>,
     dirty: Signal<bool>,
     busy: Signal<&'static str>,
@@ -114,8 +119,8 @@ impl Edit {
                         action_label: ui.tr("应用", "Apply"),
                         cancel_label: None,
                         description: Some(ui.tr(
-                            "同时保存四个分栏的修改。已连接时 VPN 将重新配置。",
-                            "Save all four sections. An active VPN will be reconfigured.",
+                            "保存本订阅的所有覆写。已连接时 VPN 将重新配置。",
+                            "Save all overrides for this profile. An active VPN will be reconfigured.",
                         )),
                         destructive: false,
                     },
@@ -172,6 +177,9 @@ impl Edit {
                         self.data.set(data);
                         self.dirty.set(false);
                         self.script.set(0);
+                        self.service.set(0);
+                        self.importing.set(false);
+                        self.snippet.set(String::new());
                         self.preview.set(None);
                         self.rebuild();
                     }
@@ -727,6 +735,24 @@ impl Edit {
                 false,
             ),
         ];
+        for service in v["mesh"].as_array().into_iter().flatten() {
+            rows.push(detail_row(
+                None,
+                format!(
+                    "{} · {}",
+                    u.t("组网", "Mesh"),
+                    service["name"].as_str().unwrap_or_default()
+                ),
+                format!(
+                    "127.0.0.1:{} · TCP\n{}",
+                    service["port"].as_str().unwrap_or_default(),
+                    service["cidrs"].as_str().unwrap_or_default()
+                ),
+                None,
+                true,
+                true,
+            ));
+        }
         for (name, key) in [
             (u.tr("TCP 并发", "Concurrent TCP"), "tcpConcurrent"),
             (u.tr("统一延迟", "Unified delay"), "unifiedDelay"),
@@ -789,6 +815,9 @@ pub fn overrides_page() -> AnyElement {
         data: signal(Value::Null),
         section: signal("network".to_string()),
         script: signal(0),
+        service: signal(0),
+        importing: signal(false),
+        snippet: signal(String::new()),
         update: signal(0),
         dirty: signal(false),
         busy: signal(""),
@@ -853,6 +882,7 @@ pub fn overrides_page() -> AnyElement {
                     TabOption::simple("dns", "DNS"),
                     TabOption::simple("rules", u.tr("规则", "Rules")),
                     TabOption::simple("scripts", u.tr("脚本", "Scripts")),
+                    TabOption::simple("mesh", u.tr("组网", "Mesh")),
                 ],
                 move || edit.section.get(),
                 move |s| edit.section.set(s),
@@ -916,6 +946,7 @@ pub fn overrides_page() -> AnyElement {
             match edit.section.get().as_str() {
                 "dns" => edit.dns(&ui),
                 "rules" => edit.rules(&ui),
+                "mesh" => edit.mesh(&ui, content_live.clone(), layout.get().content >= 760.),
                 "scripts" => edit.scripts(&ui, content_live.clone()),
                 _ => edit.network(&ui),
             }
@@ -937,6 +968,7 @@ pub fn overrides_page() -> AnyElement {
         let viewing = edit.preview.with(Option::is_some);
         let busy = edit.busy.get();
         let dirty = edit.dirty.get();
+        let parsing = edit.importing.get() && edit.section.with(|s| s == "mesh");
         let mut actions = vec![];
         if !is_empty.get() || (ready.get() && active.get().is_some()) {
             let read = ui.clone();
@@ -1006,7 +1038,7 @@ pub fn overrides_page() -> AnyElement {
                 }),
                 kind: ActionKind::Primary,
                 loading: busy == command,
-                disabled: !busy.is_empty() || !ready.get() || (viewing && !dirty),
+                disabled: parsing || !busy.is_empty() || !ready.get() || (viewing && !dirty),
                 on_press: Rc::new(move || edit.submit(send.clone(), alive.clone(), command)),
                 ..Default::default()
             }));
@@ -1058,6 +1090,31 @@ fn local_error(u: &AppContext, message: &str) -> String {
             (
                 "Required state is loading",
                 "正在更新订阅配置，请稍后重试。",
+            ),
+            (
+                "Invalid EasyTier",
+                "请粘贴 EasyTier 导出的规则，并确认 SOCKS5 监听地址为 127.0.0.1。",
+            ),
+            ("Mesh requires rule", "请切换到规则模式后再启用组网。"),
+            ("Mesh allows", "每份订阅最多添加 8 个组网服务。"),
+            (
+                "Mesh requires private",
+                "请填写私有 IPv4 网段，例如 10.42.0.0/24。",
+            ),
+            ("Mesh requires 1", "每项服务需填写 1 到 64 个网段。"),
+            ("Mesh port already", "端口与其他服务或 Paws 端口冲突。"),
+            ("Mesh port must", "请填写 1024 到 65535 之间的端口。"),
+            (
+                "Mesh proxy name",
+                "组网节点与订阅中的节点重名，请修改端口。",
+            ),
+            ("Mesh service names", "请为每项服务填写不同的名称。"),
+            ("Mesh subnets", "组网网段重叠，请检查已启用的服务。"),
+            ("Mesh conflicts", "组网网段与 VPN 地址重叠。"),
+            ("Mesh subnet is", "VPN 路由未包含组网网段，请检查「路由」。"),
+            (
+                "Remove EasyTier",
+                "请从「通过 VPN 的应用」中移除 EasyTier。",
             ),
             ("script timed out", "脚本执行超时，请检查循环。"),
             (

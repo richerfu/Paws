@@ -61,6 +61,7 @@ export interface VpnOptions {
   engine?: string;
   trustedApplications?: string[];
   blockedApplications?: string[];
+  bypassEasyTier?: boolean;
   addresses?: string[];
   mtu?: number;
   ipv6?: boolean;
@@ -132,6 +133,14 @@ export class PawsVpnConfig {
     }
     if (options.blockedApplications?.length) {
       this.blockedApplications = [...options.blockedApplications];
+    }
+    // The mesh gateway must reach its peers outside this tunnel. An effective
+    // allow-list already excludes EasyTier. ANCO may have removed that list.
+    if (options.bypassEasyTier && !this.trustedApplications) {
+      const blocked = this.blockedApplications ?? [];
+      if (!blocked.includes("com.eazytier.eazytier")) {
+        this.blockedApplications = [...blocked, "com.eazytier.eazytier"];
+      }
     }
     if (options.systemProxy === true) {
       // VpnExtension.VpnConfig exposes no HTTP/system proxy field. Paws also
@@ -327,6 +336,10 @@ export function parseOptions(optionsJson: string): VpnOptions {
 }
 
 function validateOptions(options: VpnOptions): void {
+  validateOptionalBoolean("bypassEasyTier", options.bypassEasyTier);
+  if (options.bypassEasyTier && options.trustedApplications?.includes("com.eazytier.eazytier")) {
+    throw new Error("Remove EasyTier from applications through VPN");
+  }
   validateOptionalStringArray("trustedApplications", options.trustedApplications);
   validateOptionalStringArray("blockedApplications", options.blockedApplications);
   if (options.trustedApplications?.length && options.blockedApplications?.length) {

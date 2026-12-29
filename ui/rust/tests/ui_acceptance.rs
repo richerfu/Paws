@@ -1494,6 +1494,13 @@ fn profile_override_tabs_preserve_pending_inputs_and_require_preview_and_confirm
         app.press("id:override-script-enabled").unwrap();
         app.press("id:override-script-add").unwrap();
         app.press("id:override-script-up").unwrap();
+        app.press("id:override-tab-mesh").unwrap();
+        app.press("id:mesh-import").unwrap();
+        app.wait_for("id:mesh-snippet").unwrap();
+        app.press("id:mesh-cancel").unwrap();
+        app.press("id:mesh-add").unwrap();
+        app.wait_for("id:mesh-port").unwrap();
+        app.type_text("id:mesh-cidrs", "10.42.0.0/24").unwrap();
         app.press("id:override-tab-network").unwrap();
         app.wait_for("id:override-routes").unwrap();
         app.press("id:override-preview").unwrap();
@@ -1507,6 +1514,8 @@ fn profile_override_tabs_preserve_pending_inputs_and_require_preview_and_confirm
         assert_eq!(d["options"]["network"]["routes"], "10.0.0.0/8");
         assert_eq!(d["options"]["dns"]["fakeIpFilter"], "*.example.test");
         assert_eq!(d["options"]["dns"]["mode"], "fake-ip");
+        assert_eq!(d["options"]["mesh"][0]["port"], "10852");
+        assert_eq!(d["options"]["mesh"][0]["cidrs"], "10.42.0.0/24");
         assert_eq!(d["options"]["scripts"][0]["enabled"], false);
         assert_eq!(d["options"]["scripts"][1]["enabled"], true);
         assert!(
