@@ -636,9 +636,27 @@ pub fn render_sing_box_runtime_json(
         outbounds.push(outbound);
     }
     let proxy_count = outbounds.len();
+    // Prevent an automatically generated selector from picking a mesh-only
+    // listener as the subscription's general-purpose fallback.
+    let mesh_tags = outbounds
+        .iter()
+        .filter_map(|o| {
+            if !options.bypass_easy_tier || o["server"] != "127.0.0.1" || o["type"] != "socks" {
+                return None;
+            }
+            let tag = o["tag"].as_str()?;
+            let port = tag
+                .strip_prefix(paws_model::MESH_PREFIX)?
+                .parse::<u16>()
+                .ok()?;
+            (o["server_port"] == port).then_some(tag)
+        })
+        .collect::<Vec<_>>();
+    let mesh_filter = (!mesh_tags.is_empty()).then(|| format!("^({})$", mesh_tags.join("|")));
     let first_proxy = outbounds
-        .first()
-        .and_then(|outbound| outbound["tag"].as_str())
+        .iter()
+        .filter_map(|o| o["tag"].as_str())
+        .find(|name| !mesh_tags.contains(name))
         .map(ToOwned::to_owned);
     let mut group_names = Vec::with_capacity(groups.len());
     for group in &groups {
@@ -792,7 +810,7 @@ pub fn render_sing_box_runtime_json(
             "include_all_proxies": true,
             "include_all_providers": true,
             "filter": serde_json::Value::Null,
-            "exclude_filter": serde_json::Value::Null,
+            "exclude_filter": mesh_filter,
             "exclude_type": serde_json::Value::Null,
             "expected_status": serde_json::Value::Null,
             "disable_udp": false,

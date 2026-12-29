@@ -106,12 +106,21 @@ impl Application {
             #[serde(flatten)]
             projection: paws_core::RuntimeDomainProjection,
         }
-        let projection = self
+        let result = self
             .core
             .refresh_and_query_runtime_domain_with_guard(key.clone(), || {
                 self.observation.validate(query.generation, &key).is_ok()
             })
-            .await?;
+            .await;
+        // A stop or restart can invalidate an in-flight read. Discard that
+        // sample and return the current snapshot to the still-subscribed view.
+        let projection = match result {
+            Err(PawsError::ObsoleteEngineObservation) => {
+                self.observation.validate(query.generation, &key)?;
+                self.core.query_runtime_domain(key.clone())?
+            }
+            result => result?,
+        };
         let json = serde_json::to_string(&Reply {
             generation: query.generation,
             projection,
@@ -523,6 +532,30 @@ impl Application {
             "dns.fakeIpFlush" => {
                 self.core.flush_fake_ip_cache_via_controller().await?;
                 Value::Null
+            }
+            "settings.importMesh" => {
+                let text = p["text"]
+                    .as_str()
+                    .ok_or_else(|| AppError::InvalidRequest("Missing mesh snippet".into()))?;
+                value(paws_profile::MeshService::from_snippet(text)?)?
+            }
+            "settings.testMesh" => {
+                let service: paws_profile::MeshService = payload(p)?;
+                let port = service.port_number()?;
+                // Test a local SOCKS greeting only. There is no destination
+                // request and no user-supplied host.
+                let available = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut stream =
+                        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                            .await?;
+                    stream.write_all(&[5, 1, 0]).await?;
+                    let mut reply = [0; 2];
+                    stream.read_exact(&mut reply).await?;
+                    Ok::<_, std::io::Error>(reply == [5, 0])
+                })
+                .await;
+                json!({"available":matches!(available, Ok(Ok(true)))})
             }
             "settings.overrides" => {
                 let p: OverrideRead = payload(p)?;

@@ -318,13 +318,14 @@ pub(super) fn active_profile_revision(profiles: &ProfileStore, profile_id: &str)
 pub(super) fn load_runtime_ui_cache(profiles: &ProfileStore) -> Option<RuntimeUiCache> {
     let active_profile = profiles.active_profile()?;
     let content = fs::read(runtime_ui_cache_path(profiles)).ok()?;
-    let cache = serde_json::from_slice::<RuntimeUiCache>(&content).ok()?;
+    let mut cache = serde_json::from_slice::<RuntimeUiCache>(&content).ok()?;
     if cache.version != RUNTIME_UI_CACHE_VERSION
         || cache.active_profile != active_profile
         || cache.profile_updated_at != active_profile_revision(profiles, active_profile)
     {
         return None;
     }
+    runtime_metadata::hide_mesh_outbounds(profiles, &mut cache.proxy_groups);
     Some(cache)
 }
 

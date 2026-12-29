@@ -46,7 +46,14 @@ func physicalInterface(netID int) (adapter.NetworkInterface, error) {
 	}
 	index := int(C.if_nametoindex(&prop.ifaceName[0]))
 	if index <= 0 {
-		return adapter.NetworkInterface{}, errors.New("physical interface index unavailable")
+		// Some HarmonyOS PC images expose the physical NetHandle and
+		// addresses but no kernel interface index. This platform publishes
+		// just one interface and uses this key only for its own registry.
+		// AutoDetectInterfaceControl binds sockets with OH_NetConn_BindSocket.
+		if netID <= 0 {
+			return adapter.NetworkInterface{}, errors.New("physical network handle unavailable")
+		}
+		index = netID
 	}
 	iif := adapter.NetworkInterface{Interface: control.Interface{Index: index, Name: name, MTU: int(prop.mtu), Flags: net.FlagUp | net.FlagRunning}, Type: constant.InterfaceTypeOther}
 	for i := 0; i < int(prop.netAddrListSize) && i < int(C.NETCONN_MAX_ADDR_SIZE); i++ {

@@ -23,7 +23,8 @@ use url::{Host, Url};
 
 mod overrides;
 pub use overrides::{
-    ConfigScript, DnsOverrides, NetworkOverrides, OverrideDraft, ProfileOverrides, ResolverDraft,
+    ConfigScript, DnsOverrides, MeshService, NetworkOverrides, OverrideDraft, ProfileOverrides,
+    ResolverDraft,
 };
 mod rules;
 mod runtime_config;
@@ -1302,8 +1303,7 @@ impl ProfileStore {
         let mut options = vpn_options_from_yaml(&raw_yaml)?;
         self.profile(profile_id)?
             .overrides
-            .network
-            .apply(&mut options)?;
+            .configure_vpn(&mut options)?;
         Ok(options)
     }
 
@@ -1602,6 +1602,9 @@ impl ProfileStore {
         rewrite_provider_paths(root, &self.root, profile_id)?;
         merge_rules(root, self.enabled_rule_lines(profile_id));
         let profile = self.profile(profile_id)?;
+        if profile.overrides.mesh_enabled() && mode != RuntimeMode::Rule {
+            return Err(PawsError::Core("Mesh requires rule mode".into()));
+        }
         profile.overrides.apply(root, &profile.name)?;
 
         serde_yaml::to_string(&value).map_err(|err| PawsError::Core(err.to_string()))

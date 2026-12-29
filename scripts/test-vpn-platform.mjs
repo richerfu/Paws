@@ -114,6 +114,20 @@ test('default application VPN options survive the ArkTS configuration boundary',
   assert.equal(config.mtu, 1500);
 });
 
+test('mesh exemption is derived without changing the saved application lists', () => {
+  const api = configModule();
+  const opts = { ...api.parseOptions(api.DEFAULT_OPTIONS_JSON), bypassEasyTier: true };
+  const easy = 'com.eazytier.eazytier';
+  const apps = ['com.example.browser'];
+  const config = new api.PawsVpnConfig({ ...opts, blockedApplications: apps });
+  assert.deepEqual(Array.from(config.blockedApplications), [...apps, easy]);
+  assert.deepEqual(apps, ['com.example.browser']);
+  assert.equal(new api.PawsVpnConfig({ ...opts, trustedApplications: apps }).blockedApplications, undefined);
+  const anco = new api.PawsVpnConfig({ ...opts, trustedApplications: ['com.easy.hmos.abroad'] });
+  assert.deepEqual(Array.from(anco.blockedApplications), [easy]);
+  assert.throws(() => new api.PawsVpnConfig({ ...opts, trustedApplications: [easy] }), /EasyTier/);
+});
+
 test('ANCO container selection uses the device-wide compatibility route', () => {
   const api = configModule();
   const regular = new api.PawsVpnConfig({

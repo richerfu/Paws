@@ -52,6 +52,9 @@ ownership, configuration revisions, disposal and acceptance requirements.
   in-TUN DNS handling, cache diagnostics, and process-network protection.
 - [Per-profile overrides](docs/network-overrides.md) for VPN routes, DNS, static
   hosts, ordered rules and local JavaScript, with preview and confirmation.
+- EasyTier coexistence in rule mode on all three engines. Import a local
+  SOCKS5 listener and private IPv4 subnets under Settings → Overrides → Mesh.
+  Paws owns the system VPN and routes matching TCP connections to EasyTier.
 - **HarmonyOS integration**: one system continuous-task notification, service
   card, Live View, per-application VPN allow/bypass lists, lifecycle journal,
   and bounded process/exit evidence.

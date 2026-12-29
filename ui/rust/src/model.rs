@@ -326,6 +326,8 @@ pub struct Connection {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct VpnOptions {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_easy_tier: bool,
     #[serde(default)]
     pub engine: String,
     #[serde(default)]

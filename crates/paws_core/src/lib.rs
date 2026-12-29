@@ -1299,6 +1299,24 @@ impl CoreHandle {
     ) -> Result<(), PawsError> {
         let platform = platform_ipc::PlatformIpc::attach_vpn_raw(ashmem_fd, notification_fd)
             .map_err(platform_ipc_error)?;
+        self.install_vpn_ipc(platform)
+    }
+
+    /// Validate the native handoff against the journal and shared UI lane
+    /// before replacing any existing VPN binding.
+    pub fn attach_platform_vpn_handoff(
+        &self,
+        ashmem_fd: i32,
+        attempt_id: &str,
+    ) -> Result<(), PawsError> {
+        self.validate_platform_owner_journal_for_want(attempt_id)?;
+        let platform =
+            platform_ipc::PlatformIpc::attach_vpn_memory(ashmem_fd).map_err(platform_ipc_error)?;
+        Self::check_platform_start(&platform, attempt_id)?;
+        self.install_vpn_ipc(platform)
+    }
+
+    fn install_vpn_ipc(&self, platform: Arc<platform_ipc::PlatformIpc>) -> Result<(), PawsError> {
         let previous = {
             let mut slot = self
                 .platform_ipc
@@ -1338,6 +1356,13 @@ impl CoreHandle {
         self.validate_platform_owner_journal_for_want(attempt_id)?;
         let platform = platform_ipc::PlatformIpc::attach_vpn_raw(ashmem_fd, notification_fd)
             .map_err(platform_ipc_error)?;
+        Self::check_platform_start(&platform, attempt_id)
+    }
+
+    fn check_platform_start(
+        platform: &platform_ipc::PlatformIpc,
+        attempt_id: &str,
+    ) -> Result<(), PawsError> {
         let envelope = platform
             .read_remote()
             .map_err(platform_ipc_error)?
@@ -4957,6 +4982,9 @@ impl CoreHandle {
     pub fn set_mode(&self, mode: RuntimeMode) -> Result<(), PawsError> {
         let _reload_guard = self.try_config_transaction()?;
         let mut state = self.lock_state()?;
+        if mode != RuntimeMode::Rule && runtime_metadata::active_mesh(&state.profiles).is_some() {
+            return Err(PawsError::Core("Mesh requires rule mode".into()));
+        }
         if mode == RuntimeMode::Global && !state.engine_loaded {
             return Err(PawsError::Core(
                 "Global mode requires an active profile with at least one proxy node".to_owned(),
@@ -5112,11 +5140,23 @@ impl CoreHandle {
         Ok(())
     }
 
+    fn check_user_proxy(&self, name: &str) -> Result<(), PawsError> {
+        let state = self.lock_state()?;
+        if runtime_metadata::active_mesh(&state.profiles).is_some_and(|o| o.is_mesh_outbound(name))
+        {
+            return Err(PawsError::Core(
+                "Mesh service is not a selectable proxy".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn select_proxy_via_controller(
         &self,
         group_name: &str,
         proxy_name: &str,
     ) -> Result<(), PawsError> {
+        self.check_user_proxy(proxy_name)?;
         if let Some(target) = self.runtime_management()? {
             return self
                 .select_managed_proxy(group_name, proxy_name, target)
@@ -5189,6 +5229,7 @@ impl CoreHandle {
         url: Option<&str>,
         timeout_ms: Option<u64>,
     ) -> Result<u16, PawsError> {
+        self.check_user_proxy(proxy_name)?;
         if let Some(engine::ManagementTarget {
             attempt,
             revision,
@@ -5288,6 +5329,7 @@ impl CoreHandle {
         payload: &str,
         timeout_ms: Option<u64>,
     ) -> Result<String, PawsError> {
+        self.check_user_proxy(proxy_name)?;
         if let Some(engine::ManagementTarget {
             attempt,
             revision,
@@ -5357,6 +5399,7 @@ impl CoreHandle {
         url: Option<&str>,
         timeout_ms: Option<u64>,
     ) -> Result<u16, PawsError> {
+        self.check_user_proxy(proxy_name)?;
         if self.runtime_management()?.is_some() {
             return self.test_proxy_delay(proxy_name, url, timeout_ms).await;
         }
@@ -5798,6 +5841,7 @@ impl CoreHandle {
                     }
                     let mut groups = groups.clone();
                     preserve_proxy_group_member_order(&state.proxy_groups, &mut groups);
+                    runtime_metadata::order_proxy_groups_for_state(&mut state, &mut groups);
                     state.proxy_groups = groups;
                     state.engine_resources_authoritative = true;
                     persist_runtime_ui_cache_best_effort(&mut state);
@@ -6063,6 +6107,9 @@ impl CoreHandle {
             }
             state.profiles.clone()
         };
+        if draft.options.mesh_enabled() && self.lock_state()?.mode != RuntimeMode::Rule {
+            return Err(PawsError::Core("Mesh requires rule mode".into()));
+        }
         // Neither the live store nor its lock is held by the script interpreter.
         let id = id.to_owned();
         let result = tokio::task::spawn_blocking(move || store.preview_overrides(&id, draft))

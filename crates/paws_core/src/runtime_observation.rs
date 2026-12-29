@@ -216,9 +216,7 @@ impl<F: Fn() -> bool> QueryScope<'_, F> {
             || state.platform_start_attempt_id != self.attempt
             || &state.platform_controller_endpoint != self.endpoint
         {
-            return Err(PawsError::Core(
-                "runtime domain query belongs to an obsolete engine session".into(),
-            ));
+            return Err(PawsError::ObsoleteEngineObservation);
         }
         self.core.ensure_captured_management_locked(
             &state,
@@ -711,9 +709,7 @@ impl CoreHandle {
             || state.platform_vpn_engine != Some(engine)
             || state.platform_controller_endpoint != epoch
         {
-            return Err(PawsError::Core(
-                "engine observation belongs to an obsolete session".into(),
-            ));
+            return Err(PawsError::ObsoleteEngineObservation);
         }
         self.ensure_captured_management_locked(&state, &attempt, revision, &epoch)?;
         if !(scope.alive)() {

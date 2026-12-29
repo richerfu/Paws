@@ -656,10 +656,15 @@ fn summary(state: &CoreState) -> SummaryData {
                 .filter(|group| !group.name.eq_ignore_ascii_case("GLOBAL"))
                 .map(|group| group.member_count)
                 .sum();
-            summary.global_node_count = groups
+            // A live engine's GLOBAL count includes policy groups, built-ins and
+            // internal loopback outbounds. Prefer the same roster as the picker.
+            if !state
+                .proxy_groups
                 .iter()
-                .find(|group| group.name.eq_ignore_ascii_case("GLOBAL"))
-                .map_or(0, |group| group.member_count);
+                .any(|g| g.name.eq_ignore_ascii_case("GLOBAL"))
+            {
+                summary.global_node_count = global.map_or(0, |group| group.member_count);
+            }
             summary.groups = groups
                 .iter()
                 .map(|group| GroupHeader {
@@ -667,7 +672,11 @@ fn summary(state: &CoreState) -> SummaryData {
                     group_type: group.group_type.clone(),
                     selected: group.selected.clone(),
                     fixed: group.fixed.clone(),
-                    member_count: group.member_count,
+                    member_count: if group.name.eq_ignore_ascii_case("GLOBAL") {
+                        summary.global_node_count
+                    } else {
+                        group.member_count
+                    },
                     effective_selected_node: leaf(&group.name),
                 })
                 .collect();

@@ -98,10 +98,12 @@ impl PlatformIpc {
         if ashmem_fd < 0 || notification_fd < 0 {
             return Err(PlatformIpcError::InvalidHeader);
         }
-        // ArkTS owns the Want descriptors. Duplicate ashmem for this binding.
-        // The notification descriptor now identifies the UI listener; the VPN
-        // must create its own endpoint, using the session address in ashmem,
-        // rather than write a transferred UI-domain socket.
+        Self::attach_vpn_memory(ashmem_fd)
+    }
+
+    /// The VPN creates its own notification endpoint using the address in the
+    /// validated region. The UI listener stays in its owning process.
+    pub(crate) fn attach_vpn_memory(ashmem_fd: RawFd) -> Result<Arc<Self>> {
         let ashmem_fd = duplicate_fd(ashmem_fd)?;
         let mut ashmem = Ashmem::from_owned_fd(ashmem_fd)
             .map_err(|error| PlatformIpcError::Memory(error.to_string()))?;

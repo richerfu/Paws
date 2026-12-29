@@ -207,7 +207,10 @@ pub fn tools_page() -> AnyElement {
                             icon: IconName::Layers,
                             badge_bg: Palette::info_fill(),
                             badge_fg: Palette::INFO,
-                            summary: u.tr("路由、DNS、规则与脚本", "Routes, DNS, rules & scripts"),
+                            summary: u.tr(
+                                "路由、DNS、规则、脚本与组网",
+                                "Routes, DNS, rules, scripts & mesh",
+                            ),
                         },
                         ToolRowSpec {
                             page: Page::Appearance,

@@ -24,7 +24,6 @@ pub(crate) struct HandoffPayload {
 pub(crate) struct ReceivedHandoff {
     pub(crate) payload: HandoffPayload,
     pub(crate) ashmem: OwnedFd,
-    pub(crate) notification: OwnedFd,
 }
 
 pub(crate) fn prepare(attempt_id: &str) -> io::Result<String> {
@@ -55,7 +54,6 @@ pub(crate) fn prepare(attempt_id: &str) -> io::Result<String> {
 
 pub(crate) fn send<F>(
     ashmem_fd: RawFd,
-    notification_fd: RawFd,
     attempt_id: String,
     options_json: String,
     keep_waiting: F,
@@ -63,10 +61,10 @@ pub(crate) fn send<F>(
 where
     F: Fn() -> io::Result<()>,
 {
-    if ashmem_fd < 0 || notification_fd < 0 {
+    if ashmem_fd < 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "VPN handoff descriptors are invalid",
+            "VPN handoff shared memory descriptor is invalid",
         ));
     }
     let listener = listener_slot()
@@ -107,11 +105,7 @@ where
             "VPN handoff payload is too large",
         ));
     }
-    send_frame(
-        connection.as_raw_fd(),
-        &[ashmem_fd, notification_fd],
-        &payload,
-    )
+    send_frame(connection.as_raw_fd(), &[ashmem_fd], &payload)
 }
 
 pub(crate) fn receive(token: &str) -> io::Result<ReceivedHandoff> {
@@ -123,23 +117,18 @@ pub(crate) fn receive(token: &str) -> io::Result<ReceivedHandoff> {
         return Err(io::Error::last_os_error());
     }
     let (payload, mut descriptors) = receive_frame(connection.as_raw_fd())?;
-    if descriptors.len() != 2 {
+    if descriptors.len() != 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "VPN handoff carried {} descriptors instead of 2",
+                "VPN handoff carried {} descriptors instead of 1",
                 descriptors.len()
             ),
         ));
     }
-    let notification = descriptors.pop().expect("validated descriptor count");
     let ashmem = descriptors.pop().expect("validated descriptor count");
     let payload = serde_json::from_slice(&payload).map_err(io::Error::other)?;
-    Ok(ReceivedHandoff {
-        payload,
-        ashmem,
-        notification,
-    })
+    Ok(ReceivedHandoff { payload, ashmem })
 }
 
 fn listener_slot() -> &'static Mutex<Option<OwnedFd>> {
@@ -276,7 +265,7 @@ where
     }
 }
 
-fn send_frame(fd: RawFd, descriptors: &[RawFd; 2], payload: &[u8]) -> io::Result<()> {
+fn send_frame(fd: RawFd, descriptors: &[RawFd; 1], payload: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(HANDOFF_HEADER_SIZE + payload.len());
     frame.extend_from_slice(&HANDOFF_MAGIC.to_le_bytes());
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -287,7 +276,7 @@ fn send_frame(fd: RawFd, descriptors: &[RawFd; 2], payload: &[u8]) -> io::Result
         iov_base: frame.as_ptr().cast_mut().cast(),
         iov_len: frame.len(),
     };
-    // SAFETY: CMSG_SPACE computes the storage required for two RawFd values.
+    // SAFETY: CMSG_SPACE computes the storage required for the shared memory descriptor.
     let control_len = unsafe {
         libc::CMSG_SPACE((descriptors.len() * std::mem::size_of::<RawFd>()) as libc::c_uint)
             as usize
@@ -411,10 +400,10 @@ fn receive_frame(fd: RawFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
             "VPN handoff frame header is invalid",
         ));
     }
-    if descriptor_count != descriptors.len() {
+    if descriptor_count != descriptors.len() || message.msg_flags & libc::MSG_CTRUNC != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "VPN handoff descriptor count does not match the frame",
+            format!("VPN handoff descriptor count does not match the frame (expected {descriptor_count}, got {}, control bytes {}, flags {:#x})", descriptors.len(), message.msg_controllen, message.msg_flags),
         ));
     }
     let total = HANDOFF_HEADER_SIZE + payload_len;
@@ -493,6 +482,21 @@ const fn send_flags() -> libc::c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_passes_one_owned_memory_descriptor_without_the_ui_listener() {
+        use std::os::unix::net::UnixStream;
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let file = File::open("/dev/null").unwrap();
+        send_frame(sender.as_raw_fd(), &[file.as_raw_fd()], b"session").unwrap();
+        let (bytes, mut descriptors) = receive_frame(receiver.as_raw_fd()).unwrap();
+        assert_eq!(bytes, b"session");
+        assert_eq!(descriptors.len(), 1);
+        let mut received = File::from(descriptors.pop().unwrap());
+        assert_ne!(received.as_raw_fd(), file.as_raw_fd());
+        drop(file);
+        assert_eq!(received.read(&mut [0; 1]).unwrap(), 0);
+    }
 
     #[test]
     fn rejects_tokens_that_cannot_name_a_one_time_socket() {

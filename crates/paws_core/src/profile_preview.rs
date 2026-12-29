@@ -88,7 +88,9 @@ impl CoreHandle {
             }
         }
         state.route_hints = route_hints;
-        state.proxy_groups = preview.metadata.proxy_groups;
+        let mut groups = preview.metadata.proxy_groups;
+        runtime_metadata::hide_mesh_outbounds(&state.profiles, &mut groups);
+        state.proxy_groups = groups;
         state.providers = preview.metadata.providers;
         state.engine_observation = Default::default();
         state.engine_observation.providers = runtime_observation::definition_provider_availability(
@@ -219,6 +221,45 @@ mod tests {
             traffic,
         }
     }
+    #[tokio::test]
+    async fn mesh_outbound_is_not_a_selectable_node_in_the_offline_preview() {
+        let root = root();
+        let core = CoreHandle::new_with_profile_root(&root);
+        let source = "proxies: [{name: user, type: socks5, server: 192.0.2.9, port: 1080}]\nrules: ['MATCH,DIRECT']\n";
+        let id = core
+            .import_profile_from_content("Mesh", "test", source, None)
+            .await
+            .unwrap();
+        {
+            let mut state = core.lock_state().unwrap();
+            let mut draft = state.profiles.override_draft(&id).unwrap();
+            draft.options.mesh.push(paws_profile::MeshService {
+                name: "LAN".into(),
+                port: "10852".into(),
+                enabled: true,
+                cidrs: "10.42.0.0/24".into(),
+            });
+            state.profiles.save_overrides(&id, draft).unwrap();
+        }
+        core.commit_profile_preview(plan(&core, &id, None))
+            .await
+            .unwrap();
+        assert!(core.check_user_proxy("PAWS-MESH-10852").is_err());
+        assert!(core.check_user_proxy("user").is_ok());
+        assert!(core.check_user_proxy("PAWS-MESH-10853").is_ok());
+        {
+            let state = core.lock_state().unwrap();
+            let all = state
+                .proxy_groups
+                .iter()
+                .find(|g| g.name == "GLOBAL")
+                .unwrap();
+            assert!(all.proxies.iter().any(|p| p.name == "user"));
+            assert!(!all.proxies.iter().any(|p| p.name == "PAWS-MESH-10852"));
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test]
     async fn actual_import_activation_and_preselection_keep_go_only_nodes_without_a_meow_tunnel() {
         let root = root();

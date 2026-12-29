@@ -4,7 +4,9 @@ use super::*;
 use serde_json::{json, Value as Json};
 use std::collections::VecDeque;
 
+mod mesh;
 mod script;
+pub use mesh::MeshService;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -12,6 +14,7 @@ pub struct ProfileOverrides {
     pub network: NetworkOverrides,
     pub dns: DnsOverrides,
     pub scripts: Vec<ConfigScript>,
+    pub mesh: Vec<MeshService>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -346,7 +349,7 @@ impl ProfileOverrides {
         }
         let mut options = VpnOptions::default();
         self.network.apply(&mut options)?;
-        Ok(())
+        mesh::validate(&self.mesh)
     }
 
     pub(super) fn apply(&self, root: &mut Mapping, name: &str) -> Result<(), PawsError> {
@@ -354,6 +357,32 @@ impl ProfileOverrides {
         self.dns.patch(root)?;
         if self.scripts.iter().any(|s| s.enabled) {
             script::apply(&self.scripts, root, name)?;
+        }
+        mesh::inject(root, &self.mesh)
+    }
+
+    /// Match only the loopback outbounds injected for this subscription.
+    pub fn is_mesh_outbound(&self, name: &str) -> bool {
+        let Some(port) = name
+            .strip_prefix(paws_model::MESH_PREFIX)
+            .and_then(|s| s.parse::<u16>().ok())
+        else {
+            return false;
+        };
+        self.mesh
+            .iter()
+            .any(|s| s.enabled && s.port_number().ok() == Some(port))
+    }
+
+    pub fn mesh_enabled(&self) -> bool {
+        self.mesh.iter().any(|s| s.enabled)
+    }
+
+    pub(super) fn configure_vpn(&self, options: &mut VpnOptions) -> Result<(), PawsError> {
+        self.network.apply(options)?;
+        options.bypass_easy_tier = self.mesh_enabled();
+        if options.bypass_easy_tier {
+            mesh::configure_routes(&self.mesh, options)?;
         }
         Ok(())
     }
@@ -466,6 +495,7 @@ impl ProfileStore {
         let rules = root.get("rules").and_then(Value::as_sequence);
         Ok(json!({
             "profileName":p.name,
+            "mesh":p.overrides.mesh.iter().filter(|s|s.enabled).collect::<Vec<_>>(),
             "dnsCount":root["dns"].get("nameserver").and_then(Value::as_sequence).map_or(0,Vec::len),
             "dnsFallbackCount":root["dns"].get("fallback").and_then(Value::as_sequence).map_or(0,Vec::len),
             "hostCount":root.get("hosts").and_then(Value::as_mapping).map_or(0,Mapping::len),

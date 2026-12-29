@@ -179,7 +179,27 @@ fn declared_group_names_for_state(state: &mut CoreState) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn active_mesh(profiles: &ProfileStore) -> Option<&paws_profile::ProfileOverrides> {
+    let profile = profiles.profile(profiles.active_profile()?).ok()?;
+    profile
+        .overrides
+        .mesh_enabled()
+        .then_some(&profile.overrides)
+}
+
+pub(super) fn hide_mesh_outbounds(profiles: &ProfileStore, groups: &mut [ProxyGroup]) {
+    // Engines synthesize GLOBAL independently of the subscription's include-all filters.
+    if let Some(overrides) = active_mesh(profiles) {
+        for group in groups.iter_mut() {
+            group
+                .proxies
+                .retain(|p| !overrides.is_mesh_outbound(&p.name));
+        }
+    }
+}
+
 pub(super) fn order_proxy_groups_for_state(state: &mut CoreState, groups: &mut [ProxyGroup]) {
+    hide_mesh_outbounds(&state.profiles, groups);
     let declared = declared_group_names_for_state(state);
     order_groups_by_declared_names(&declared, groups, |group| &group.name);
 }
