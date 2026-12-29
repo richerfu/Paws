@@ -3654,3 +3654,154 @@ fn vpn_settings_commit_mtu_engine_and_apps_once_and_preserve_state_on_write_fail
     assert_eq!(fs::read(&source_path).unwrap(), source);
     let _ = fs::remove_dir_all(root);
 }
+
+fn override_store() -> (ProfileStore, String) {
+    let root = std::env::temp_dir().join(format!("paws-overrides-{}", next_id("t")));
+    let mut store = ProfileStore::open(root).unwrap();
+    let id = store
+        .import_profile_content(
+            "Test",
+            "file",
+            "proxies: []\nrules:\n  - MATCH,DIRECT\nsecret: hidden\n",
+            None,
+        )
+        .unwrap();
+    (store, id)
+}
+
+#[test]
+fn profile_overrides_preview_render_refresh_and_restore() {
+    let (mut store, id) = override_store();
+    let mut draft = store.override_draft(&id).unwrap();
+    draft.options.network = NetworkOverrides {
+        enabled: true,
+        ipv6: true,
+        routes: "10.0.0.0/8\nfd00::/8".into(),
+        addresses: "172.19.0.1/30".into(),
+        hosts: "demo.test = 192.0.2.2".into(),
+        tcp_concurrent: true,
+        ..Default::default()
+    };
+    draft.options.dns = DnsOverrides {
+        enabled: true,
+        mode: "fake-ip".into(),
+        fake_ip_filter: "*.lan\nlocalhost".into(),
+        proxy_servers: "1.1.1.1".into(),
+        bootstrap: "9.9.9.9".into(),
+        direct_servers: "https://example.org/dns-query".into(),
+        fallback_domains: "*.example.org".into(),
+        respect_rules: true,
+        ..Default::default()
+    };
+    draft.rules = "DOMAIN,first.test,REJECT\n# DOMAIN,disabled.test,DIRECT".into();
+    for name in ["alpha", "beta"] {
+        draft.options.scripts.push(ConfigScript{name:name.into(),enabled:true,source:format!("function main(c, name) {{ if (name !== 'Test' || 'secret' in c) throw new Error('unexpected'); c.rules.unshift('DOMAIN,{name}.test,DIRECT'); return c; }}")});
+    }
+    let before = store.raw_yaml(&id).unwrap();
+    let preview = store.preview_overrides(&id, draft.clone()).unwrap();
+    assert_eq!(preview["ruleCount"], 4);
+    assert_eq!(preview["firstRules"][0], "DOMAIN,beta.test,DIRECT");
+    assert!(store.rules_for_profile(&id).is_empty());
+    assert!(store
+        .override_draft(&id)
+        .unwrap()
+        .options
+        .scripts
+        .is_empty());
+    store.save_overrides(&id, draft.clone()).unwrap();
+    assert_eq!(before, store.raw_yaml(&id).unwrap());
+    let root = store.root.clone();
+    let mut store = ProfileStore::open(root.clone()).unwrap();
+    store
+        .replace_profile_content(&id, "proxies: []\nrules:\n  - MATCH,REJECT\n")
+        .unwrap();
+    let opts = store.vpn_options_for_profile(&id).unwrap();
+    assert!(opts.ipv6);
+    assert_eq!(opts.routes, ["10.0.0.0/8", "fd00::/8"]);
+    let runtime = store
+        .render_runtime_yaml(&id, RuntimeMode::Rule, &opts)
+        .unwrap();
+    let v: Value = serde_yaml::from_str(&runtime).unwrap();
+    assert_eq!(v["dns"]["listen"].as_str(), Some("127.0.0.1:1053"));
+    assert_eq!(v["dns"]["default-nameserver"][0].as_str(), Some("9.9.9.9"));
+    assert_eq!(v["dns"]["fake-ip-filter"][0].as_str(), Some("*.lan"));
+    assert_eq!(
+        v["dns"]["fallback-filter"]["domain"][0].as_str(),
+        Some("*.example.org")
+    );
+    assert_eq!(v["hosts"]["demo.test"].as_str(), Some("192.0.2.2"));
+    assert_eq!(v["rules"][2].as_str(), Some("DOMAIN,first.test,REJECT"));
+    assert_eq!(v["rules"][3].as_str(), Some("MATCH,REJECT"));
+    let backup = store.portable_backup().unwrap();
+    store.restore_portable_backup(backup).unwrap();
+    let copy = store.summaries().into_iter().find(|s| s.id != id).unwrap();
+    let restored = store.override_draft(&copy.id).unwrap();
+    assert_eq!(restored.rules, draft.rules);
+    assert!(restored.options.scripts.iter().all(|s| !s.enabled));
+    assert_eq!(store.override_draft(&id).unwrap().options, draft.options);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn overrides_reject_invalid_routes_dns_rules_and_unsafe_or_unbounded_scripts() {
+    let (store, id) = override_store();
+    let clean = store.override_draft(&id).unwrap();
+    for source in [
+        "while(true){}",
+        "return null",
+        "c.secret = 'x'; return c",
+        "c.dns.listen='0.0.0.0:53'; return c",
+        "return fetch('http://invalid.test')",
+        "c.rules=['DOMAIN'];return c",
+        "return {rules:[]}",
+        "return require('fs')",
+    ] {
+        let mut draft = clean.clone();
+        draft.options.scripts.push(ConfigScript {
+            name: "test".into(),
+            enabled: true,
+            source: format!("function main(c){{{source}}}"),
+        });
+        assert!(store.preview_overrides(&id, draft).is_err(), "{source}");
+    }
+    let mut bad = clean.clone();
+    bad.options.network.enabled = true;
+    bad.options.network.routes = "1.2.3.4/24".into();
+    assert!(store.preview_overrides(&id, bad).is_err());
+    let mut bad = clean.clone();
+    bad.options.dns.enabled = true;
+    bad.options.dns.bootstrap = "foo".into();
+    assert!(store.preview_overrides(&id, bad).is_err());
+    let mut bad = clean.clone();
+    bad.rules = "IP-CIDR,invalid,REJECT".into();
+    assert!(store.preview_overrides(&id, bad).is_err());
+    assert_eq!(store.override_draft(&id).unwrap().options, clean.options);
+    std::fs::remove_dir_all(store.root).unwrap();
+}
+
+#[test]
+fn resolver_editor_and_network_settings_share_one_override_and_return_to_inheritance() {
+    let (mut store, id) = override_store();
+    let before = store.vpn_options_for_profile(&id).unwrap();
+    let mut draft = store.override_draft(&id).unwrap();
+    assert!(!draft.resolver.enabled);
+    draft.resolver.enabled = true;
+    draft.resolver.upstreams = "https://dns.example.org/dns-query".into();
+    draft.resolver.fallbacks = "1.1.1.1".into();
+    draft.resolver.policy = "+.example.test=1.1.1.1\n+.example.test=2.2.2.2".into();
+    assert!(store.preview_overrides(&id, draft.clone()).is_err());
+    draft.resolver.policy = "+.example.test=1.1.1.1".into();
+    store.save_overrides(&id, draft).unwrap();
+    let options = store.vpn_options_for_profile(&id).unwrap();
+    assert_eq!(options.dns_servers, ["https://dns.example.org/dns-query"]);
+    assert_eq!(options.dns_nameserver_policy["+.example.test"], ["1.1.1.1"]);
+    store
+        .set_profile_dns_config(&id, vec!["9.9.9.9".into()], vec![], Default::default())
+        .unwrap();
+    let mut draft = store.override_draft(&id).unwrap();
+    assert_eq!(draft.resolver.upstreams, "9.9.9.9");
+    draft.resolver.enabled = false;
+    store.save_overrides(&id, draft).unwrap();
+    assert_eq!(store.vpn_options_for_profile(&id).unwrap(), before);
+    std::fs::remove_dir_all(store.root).unwrap();
+}

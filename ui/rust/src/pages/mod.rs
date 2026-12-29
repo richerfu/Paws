@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod converter;
 pub mod logs;
+pub mod overrides;
 pub mod overview;
 pub mod profile_editor;
 pub mod profiles;

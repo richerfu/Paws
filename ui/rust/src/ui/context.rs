@@ -24,6 +24,7 @@ pub enum Page {
     DnsDiagnostics,
     Tools,
     Settings,
+    Overrides,
     Appearance,
     Connections,
     Requests,
@@ -51,6 +52,7 @@ impl Page {
             Self::DnsDiagnostics => "dns-diagnostics",
             Self::Tools => "tools",
             Self::Settings => "settings",
+            Self::Overrides => "overrides",
             Self::Appearance => "appearance",
             Self::Connections => "connections",
             Self::Requests => "requests",
@@ -78,6 +80,7 @@ impl Page {
             Self::DnsDiagnostics => ("DNS 诊断", "DNS diagnostics"),
             Self::Tools => ("设置", "Settings"),
             Self::Settings => ("网络", "Network"),
+            Self::Overrides => ("配置覆写", "Overrides"),
             Self::Appearance => ("外观", "Appearance"),
             Self::Connections | Self::Requests => ("连接", "Connections"),
             Self::ActivityDetail => ("连接详情", "Connection details"),
@@ -120,6 +123,7 @@ pub fn parent_page(page: Page) -> Option<Page> {
         Page::DnsDiagnostics => Page::Traffic,
         Page::Proxies | Page::Editor | Page::ProfileDetail => Page::Profiles,
         Page::Privacy => Page::About,
+        Page::Overrides => Page::Settings,
         _ => Page::Tools,
     })
 }
@@ -144,6 +148,7 @@ pub fn page_measure(page: Page, wide: bool) -> f32 {
         | Page::Logs => 1180.0,
         Page::DnsDiagnostics
         | Page::Settings
+        | Page::Overrides
         | Page::Appearance
         | Page::Backups
         | Page::About

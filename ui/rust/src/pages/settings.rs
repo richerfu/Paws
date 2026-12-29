@@ -569,6 +569,16 @@ pub fn settings_page() -> AnyElement {
 
                 let mut page_col = view().p(move || px(layout.get().inset)).gap(px(spacing::SECTION));
 
+                let go = u.clone();
+                page_col = page_col.child(action_button(ActionProps {
+                    id: Some("network-overrides".into()),
+                    label: u.tr("配置覆写 · 路由、DNS、规则与脚本", "Overrides · Routes, DNS, rules & scripts"),
+                    icon: Some(IconName::Layers),
+                    fill: true,
+                    on_press: Rc::new(move || go.navigate(Page::Overrides, None)),
+                    ..Default::default()
+                }));
+
                 let rst_c = rst_body.clone();
                 let u_conf = u.clone();
                 page_col = page_col.child(when(

@@ -63,3 +63,14 @@ The sing-box bridge additionally includes `physical_network.go`, `obfs_plugin.go
 `trace.go`, and `httpobfs/conn.go`; the required upstream handshake change is
 `patches/sing-box-http-obfs-handshake.patch`. Rebuilding requires applying that
 patch, as enforced by `scripts/build-sing-box-ohos.sh`.
+
+Profile override scripts use the QuickJS runtime bundled with the
+[quickjs-jit](https://crates.io/crates/quickjs-jit/0.15.3) Rust bindings.
+The [QuickJS license](LICENSES/quickjs/LICENSE-quickjs) and
+[Rust bindings license](LICENSES/quickjs/LICENSE-rquickjs) are included.
+
+NSH Editor's JavaScript highlighting uses syntect, two-face and Oniguruma.
+[The dependency notices](LICENSES/nsh-editor) include the Rust bindings.
+The syntax definitions have [separate acknowledgements for two-face 0.4.5](https://github.com/CosmicHorrorDev/two-face/blob/v0.4.5/generated/acknowledgements_full.md).
+Copyright (c) 2018-2021 bat-developers. The bat project is available under
+either the MIT License or the Apache License 2.0.

@@ -104,8 +104,13 @@ pub(crate) fn requires_reconfigure(
     active_profile: Option<&str>,
 ) -> bool {
     match command {
-        "profiles.delete" | "profiles.restore" | "profiles.save" | "settings.vpn"
-        | "settings.dns" | "settings.network" => {
+        "profiles.delete"
+        | "profiles.restore"
+        | "profiles.save"
+        | "settings.vpn"
+        | "settings.dns"
+        | "settings.network"
+        | "settings.applyOverrides" => {
             active_profile.is_some()
                 && payload.get("profileId").and_then(Value::as_str) == active_profile
         }
@@ -171,6 +176,15 @@ fields!(ImportContent {
 });
 fields!(CancelImport { intent_id: u64 });
 fields!(Profile { profile_id: String });
+fields!(OverrideRead {
+    profile_id: String,
+    expected_revision: Revision
+});
+fields!(OverrideWrite {
+    profile_id: String,
+    expected_revision: Revision,
+    draft: paws_profile::OverrideDraft
+});
 fields!(SaveProfile {
     profile_id: String,
     content: String,

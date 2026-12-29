@@ -21,6 +21,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
 
+mod overrides;
+pub use overrides::{
+    ConfigScript, DnsOverrides, NetworkOverrides, OverrideDraft, ProfileOverrides, ResolverDraft,
+};
 mod rules;
 mod runtime_config;
 mod source_metadata;
@@ -53,6 +57,8 @@ pub struct ProfileDocument {
     pub raw_yaml_path: String,
     #[serde(default)]
     pub user_overrides: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub overrides: ProfileOverrides,
     #[serde(default)]
     pub yaml_backup_path: Option<String>,
     pub subscription_url: Option<String>,
@@ -550,6 +556,7 @@ impl ProfileStore {
             id.clone(),
             ProfileDocument {
                 user_overrides: BTreeMap::new(),
+                overrides: ProfileOverrides::default(),
                 id: id.clone(),
                 name: name.into(),
                 source: source.into(),
@@ -1292,7 +1299,12 @@ impl ProfileStore {
 
     pub fn vpn_options_for_profile(&self, profile_id: &str) -> Result<VpnOptions, PawsError> {
         let raw_yaml = self.raw_yaml(profile_id)?;
-        vpn_options_from_yaml(&raw_yaml)
+        let mut options = vpn_options_from_yaml(&raw_yaml)?;
+        self.profile(profile_id)?
+            .overrides
+            .network
+            .apply(&mut options)?;
+        Ok(options)
     }
 
     pub fn controller_access_for_profile(
@@ -1589,6 +1601,8 @@ impl ProfileStore {
         patch_tun(root, vpn_options);
         rewrite_provider_paths(root, &self.root, profile_id)?;
         merge_rules(root, self.enabled_rule_lines(profile_id));
+        let profile = self.profile(profile_id)?;
+        profile.overrides.apply(root, &profile.name)?;
 
         serde_yaml::to_string(&value).map_err(|err| PawsError::Core(err.to_string()))
     }
@@ -1663,6 +1677,7 @@ impl ProfileStore {
             id.clone(),
             ProfileDocument {
                 user_overrides: BTreeMap::new(),
+                overrides: ProfileOverrides::default(),
                 id: id.clone(),
                 name: "Default".to_owned(),
                 source: "local".to_owned(),

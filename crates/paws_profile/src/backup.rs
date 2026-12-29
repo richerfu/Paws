@@ -13,6 +13,10 @@ pub struct PortableProfile {
     pub content: String,
     pub subscription_url: Option<String>,
     pub overrides: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub advanced: ProfileOverrides,
+    #[serde(default)]
+    pub disabled_rules: Vec<usize>,
     pub selected_proxies: BTreeMap<String, String>,
     pub rules: Vec<String>,
 }
@@ -29,8 +33,19 @@ impl ProfileStore {
                         .map_err(io_error)?,
                     subscription_url: p.subscription_url.clone(),
                     overrides: p.user_overrides.clone(),
+                    advanced: p.overrides.clone(),
+                    disabled_rules: self
+                        .rules_for_profile(&p.id)
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, r)| (!r.enabled).then_some(i))
+                        .collect(),
                     selected_proxies: p.selected_proxies.clone(),
-                    rules: self.enabled_rule_lines(&p.id),
+                    rules: self
+                        .rules_for_profile(&p.id)
+                        .into_iter()
+                        .map(|r| r.line)
+                        .collect(),
                 })
             })
             .collect::<Result<Vec<_>, PawsError>>()?;
@@ -51,7 +66,13 @@ impl ProfileStore {
         let mut staged = self.clone();
         let count = backup.profiles.len();
         let mut writes = Vec::new();
-        for entry in backup.profiles {
+        for mut entry in backup.profiles {
+            // Imported code always requires local review and explicit activation.
+            for script in &mut entry.advanced.scripts {
+                script.enabled = false;
+            }
+            entry.advanced.validate()?;
+            let disabled: HashSet<_> = entry.disabled_rules.into_iter().collect();
             if entry.name.trim().is_empty()
                 || entry.name.len() > 512
                 || entry.content.len() > 10 * 1024 * 1024
@@ -89,6 +110,7 @@ impl ProfileStore {
                     raw_yaml_path: raw_path,
                     yaml_backup_path: Some(backup_path),
                     user_overrides: entry.overrides,
+                    overrides: entry.advanced,
                     subscription_url: entry.subscription_url,
                     updated_at: Some(now_string()),
                     last_refresh_at: None,
@@ -108,7 +130,7 @@ impl ProfileStore {
                         id: rule_id,
                         profile_id: id.clone(),
                         line,
-                        enabled: true,
+                        enabled: !disabled.contains(&order),
                         order: order as u32,
                         source: "backup".into(),
                     },

@@ -524,6 +524,31 @@ impl Application {
                 self.core.flush_fake_ip_cache_via_controller().await?;
                 Value::Null
             }
+            "settings.overrides" => {
+                let p: OverrideRead = payload(p)?;
+                value(
+                    self.core
+                        .profile_override_draft(&p.profile_id, p.expected_revision.get()?)?,
+                )?
+            }
+            "settings.previewOverrides" => {
+                let p: OverrideWrite = payload(p)?;
+                self.core
+                    .preview_profile_overrides(&p.profile_id, p.expected_revision.get()?, p.draft)
+                    .await?
+            }
+            "settings.applyOverrides" => {
+                let p: OverrideWrite = payload(p)?;
+                let changed = self
+                    .core
+                    .set_profile_overrides_checked(
+                        &p.profile_id,
+                        p.expected_revision.get()?,
+                        p.draft,
+                    )
+                    .await?;
+                json!({"revision":changed.revisions.config_revision.to_string()})
+            }
             "settings.vpn" => {
                 let p: VpnSettings = payload(p)?;
                 let o = p.options;

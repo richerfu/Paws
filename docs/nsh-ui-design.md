@@ -4,6 +4,8 @@ The pinned NSH Design Guides and Gallery are the reference for Paws. UI code
 uses public NSH controls; Core commands, receipts and domain ownership remain
 outside presentation. See [the three-layer architecture](nsh-three-layer-architecture.md).
 
+See [profile overrides](network-overrides.md) for the draft, preview, script editor, and engine compatibility contract.
+
 ## Foundations
 
 - [Rust theme tokens](../ui/rust/src/ui/tokens.rs) define light and dark colors,
