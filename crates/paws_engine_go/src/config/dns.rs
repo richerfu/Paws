@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 
 pub(super) const PROXY_RESOLVER: &str = "dns-proxy";
-const PRIMARY: &str = "dns-paws";
+pub(super) const PRIMARY: &str = "dns-paws";
 const BOOTSTRAP: &str = "dns-bootstrap";
 const PHYSICAL: &str = "dns-local";
 

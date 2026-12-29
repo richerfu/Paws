@@ -6,7 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+snow.workspace = true
 futures.workspace = true
+hickory-proto.workspace = true
+ipnet.workspace = true
+serde_json.workspace = true
 paws_model.workspace = true
 paws_engine.workspace = true
 libc.workspace = true

@@ -533,30 +533,12 @@ impl Application {
                 self.core.flush_fake_ip_cache_via_controller().await?;
                 Value::Null
             }
-            "settings.importMesh" => {
-                let text = p["text"]
-                    .as_str()
-                    .ok_or_else(|| AppError::InvalidRequest("Missing mesh snippet".into()))?;
-                value(paws_profile::MeshService::from_snippet(text)?)?
+            "settings.forgetMeshNetwork" => {
+                let network: ForgetMeshNetwork = payload(p)?;
+                self.core.forget_mesh_network(&network.network_id).await?;
+                Value::Null
             }
-            "settings.testMesh" => {
-                let service: paws_profile::MeshService = payload(p)?;
-                let port = service.port_number()?;
-                // Test a local SOCKS greeting only. There is no destination
-                // request and no user-supplied host.
-                let available = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let mut stream =
-                        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-                            .await?;
-                    stream.write_all(&[5, 1, 0]).await?;
-                    let mut reply = [0; 2];
-                    stream.read_exact(&mut reply).await?;
-                    Ok::<_, std::io::Error>(reply == [5, 0])
-                })
-                .await;
-                json!({"available":matches!(available, Ok(Ok(true)))})
-            }
+            "settings.meshNetworks" => self.core.mesh_networks().await?,
             "settings.overrides" => {
                 let p: OverrideRead = payload(p)?;
                 value(

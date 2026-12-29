@@ -579,6 +579,15 @@ pub fn settings_page() -> AnyElement {
                     ..Default::default()
                 }));
 
+                let mesh = u.clone();
+                page_col = page_col.child(action_button(ActionProps {
+                    id: Some("network-mesh".into()),
+                    label: u.tr("组网 · EasyTier", "Mesh · EasyTier"),
+                    icon: Some(IconName::Layers),
+                    fill: true,
+                    on_press: Rc::new(move || mesh.navigate(Page::Mesh, None)),
+                    ..Default::default()
+                }));
                 let rst_c = rst_body.clone();
                 let u_conf = u.clone();
                 page_col = page_col.child(when(

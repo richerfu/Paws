@@ -1,3 +1,4 @@
+import { promptAction } from "@kit.ArkUI";
 import { ConfigurationConstant, common } from "@kit.AbilityKit";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { fileIo, picker } from "@kit.CoreFileKit";
@@ -172,6 +173,11 @@ export class PawsHostServices {
     this.pendingChanges = undefined;
 
     surface.setOpenUrlHandler((uri: string): boolean => {
+      if (uri === "paws://open-easytier") {
+        void this.context.startAbility({ bundleName: "com.eazytier.eazytier", abilityName: "EntryAbility" })
+          .catch((): void => { promptAction.showToast({ message: "请先安装 EasyTier" }); });
+        return true;
+      }
       const install = uri.match(/^clash:\/\/install-config\?url=([^&]+)$/);
       let clashInstall = false;
       if (install !== null) {

@@ -19,6 +19,7 @@ import { installPawsHost, PawsHostServices } from "../components/PawsCoreGateway
 import { SystemExitRecorder } from "../vpnability/SystemExitRecorder";
 import { WindowFrameMetrics } from "../diagnostics/WindowFrameMetrics";
 
+import { acceptMeshOffer } from "./MeshOffer";
 import { getPhysicalNetwork } from "../vpnability/UnderlyingNetwork";
 
 const LOG_DOMAIN: number = 0x0000;
@@ -146,6 +147,7 @@ export default class EntryAbility extends UIAbility {
     try {
       setPawsBundleName(this.context.applicationInfo.name);
       this.configureNativeHome();
+      void acceptMeshOffer(want, this.context.filesDir);
       this.hostServices = installPawsHost(this.context);
       this.vpnPlugin = this.hostServices.vpn;
       this.resolveVpnPluginReady?.(this.vpnPlugin);
@@ -192,6 +194,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   public onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    void acceptMeshOffer(want, this.context.filesDir);
     this.systemExitRecorder.drain();
     this.vpnPlugin?.onAbilityForeground();
     void this.enqueueLifecycleOperation("paws-debug-new-want", async (): Promise<void> => {

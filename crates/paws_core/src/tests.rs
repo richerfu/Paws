@@ -511,6 +511,7 @@ async fn external_traffic_is_not_replaced_by_a_loaded_meow_tunnel() {
         );
         let attempt = core.lock_state().unwrap().platform_start_attempt_id.clone();
         *core.active_engine.lock().unwrap() = Some(engine::ActiveEngineSession {
+            mesh: None,
             attempt,
             session: Arc::new(RunningTestEngine(engine)),
         });

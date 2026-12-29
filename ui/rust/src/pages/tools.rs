@@ -213,6 +213,16 @@ pub fn tools_page() -> AnyElement {
                             ),
                         },
                         ToolRowSpec {
+                            page: Page::Mesh,
+                            icon: IconName::Layers,
+                            badge_bg: Palette::accent_fill(),
+                            badge_fg: Palette::ACCENT,
+                            summary: u.tr(
+                                "EasyTier 网络、设备和访问权限",
+                                "EasyTier networks, devices and access",
+                            ),
+                        },
+                        ToolRowSpec {
                             page: Page::Appearance,
                             icon: IconName::Palette,
                             badge_bg: Palette::violet_fill(),

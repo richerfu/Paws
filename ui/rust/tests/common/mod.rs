@@ -721,6 +721,9 @@ impl MockHost {
                                 })
                             }
                         }
+                        "settings.meshNetworks" => json!([{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","online":true,
+                         "v4":"10.42.0.2/24","peers":[{"name":"office","v4":"10.42.0.3/24","hops":1,"latency":7}],
+                         "service":{"networkId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Lab","cidrs":["10.42.0.0/24"],"domains":["et.net"],"enabled":true,"inbound":false,"broadcast":false,"exitRoutes":""}},{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","online":false}]),
                         "settings.overrides" => json!({
                             "profileName":"Office QA",
                             "options":{

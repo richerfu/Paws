@@ -22,7 +22,7 @@ pub fn page_domains(page: Page) -> &'static [DomainName] {
         Page::Diagnostics => &[DomainName::Summary, DomainName::Dns],
         Page::AdvancedDiagnostics | Page::Settings => &[DomainName::Summary],
         Page::About | Page::Privacy => &[DomainName::About],
-        Page::Tools | Page::Overrides => &[DomainName::Config],
+        Page::Tools | Page::Mesh | Page::Overrides => &[DomainName::Config],
         Page::Appearance | Page::Backups | Page::Converter => &[],
     }
 }

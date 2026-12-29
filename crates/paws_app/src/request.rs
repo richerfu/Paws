@@ -176,6 +176,7 @@ fields!(ImportContent {
 });
 fields!(CancelImport { intent_id: u64 });
 fields!(Profile { profile_id: String });
+fields!(ForgetMeshNetwork { network_id: String });
 fields!(OverrideRead {
     profile_id: String,
     expected_revision: Revision
