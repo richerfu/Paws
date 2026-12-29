@@ -18,7 +18,7 @@ export CARGO_TARGET_DIR="$NSH_TARGET"
 
 mkdir -p "$NSH_OUTPUT"
 if [ "${NSH_REUSE_SDK:-0}" != 1 ]; then
-  cargo fetch --manifest-path "$NSH_RUNNER/Cargo.toml" --locked --target aarch64-unknown-linux-ohos
+  cargo fetch --manifest-path "$NSH_RUNNER/Cargo.toml" --locked
 fi
 
 NSH_INPUTS=$(mktemp "$NSH_OUTPUT/source-inputs.XXXXXX")

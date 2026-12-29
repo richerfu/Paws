@@ -63,6 +63,7 @@ function loadArkts(relativePath, overrides = {}, cache = new Map()) {
 
 test('EasyTier grants accept only a valid explicit offer from the companion', async () => {
   const writes = [];
+  const notices = [];
   const fileIo = {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
     async open(name) { writes.push(name); return { fd: 8 }; },
@@ -70,20 +71,111 @@ test('EasyTier grants accept only a valid explicit offer from the companion', as
     async close() {},
     async rename(from, to) { writes.push(to); }
   };
-  const { acceptMeshOffer } = loadArkts('entry/src/main/ets/entryability/MeshOffer.ets', {
+  const { acceptMeshOffer, MESH_OFFER_SAVED_MESSAGE, MESH_OFFER_FAILED_MESSAGE } = loadArkts('entry/src/main/ets/entryability/MeshOffer.ets', {
     '@kit.CoreFileKit': { fileIo }, '@kit.AbilityKit': {}
   });
   const id = '1'.repeat(32);
   const token = '2'.repeat(64);
   const grant = '41000.' + token;
-  const offer = (caller, value) => acceptMeshOffer({ parameters: {
+  const offer = (caller, value, notify = (m) => notices.push(m)) => acceptMeshOffer({ parameters: {
     'ohos.aafwk.param.callerBundleName': caller, pawsMeshOffer: value
-  } }, '/private');
+  } }, '/private', notify);
   await offer('unknown', id + '.' + grant);
   await offer('com.eazytier.eazytier', '../' + id + '.' + grant);
   assert.deepEqual(writes, []);
-  await offer('com.eazytier.eazytier', id + '.' + grant);
+  assert.deepEqual(notices, []);
+  const saved = await offer('com.eazytier.eazytier', id + '.' + grant);
+  assert.equal(saved, MESH_OFFER_SAVED_MESSAGE);
   assert.deepEqual(writes, ['/private/paws-link-' + id + '.tmp', grant, '/private/paws-link-' + id]);
+  assert.deepEqual(notices, [MESH_OFFER_SAVED_MESSAGE]);
+
+  const throwingNotices = [];
+  const savedDespiteToastError = await offer('com.eazytier.eazytier', id + '.' + grant, (message) => {
+    throwingNotices.push(message);
+    throw new Error('no UIContext during cold start');
+  });
+  assert.equal(savedDespiteToastError, MESH_OFFER_SAVED_MESSAGE);
+  assert.deepEqual(throwingNotices, [MESH_OFFER_SAVED_MESSAGE]);
+
+  const failingIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+    async open() { return { fd: 9 }; },
+    async write() {},
+    async close() {},
+    async rename() { throw new Error('disk full'); }
+  };
+  const failedNotices = [];
+  const failedOffer = loadArkts('entry/src/main/ets/entryability/MeshOffer.ets', {
+    '@kit.CoreFileKit': { fileIo: failingIo }, '@kit.AbilityKit': {}
+  });
+  const failed = await failedOffer.acceptMeshOffer({ parameters: {
+    'ohos.aafwk.param.callerBundleName': 'com.eazytier.eazytier',
+    pawsMeshOffer: id + '.' + grant
+  } }, '/private', (message) => failedNotices.push(message));
+  assert.equal(failed, MESH_OFFER_FAILED_MESSAGE);
+  assert.deepEqual(failedNotices, [MESH_OFFER_FAILED_MESSAGE]);
+});
+
+test('EntryAbility queues cold-start EasyTier offer toast until setUIContent succeeds', async () => {
+  const toasts = [];
+  const writes = [];
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+    async open(name) { writes.push(name); return { fd: 8 }; },
+    async write(fd, data) { writes.push(data); },
+    async close() {},
+    async rename(from, to) { writes.push(to); }
+  };
+  const meshOffer = loadArkts('entry/src/main/ets/entryability/MeshOffer.ets', {
+    '@kit.CoreFileKit': { fileIo }, '@kit.AbilityKit': {}
+  });
+  class UIAbility {
+    constructor() {
+      this.context = {
+        filesDir: '/files',
+        applicationInfo: { name: 'com.richerfu.paws', debug: false },
+      };
+    }
+  }
+  const { default: EntryAbility } = loadArkts('entry/src/main/ets/entryability/EntryAbility.ets', {
+    '@kit.AbilityKit': { UIAbility, ConfigurationConstant: { ColorMode: { COLOR_MODE_NOT_SET: -1 } } },
+    '@kit.LocalizationKit': { i18n: { System: { getSystemLanguage() { return 'zh-CN'; } } } },
+    '@kit.PerformanceAnalysisKit': { hilog: { info() {}, error() {}, warn() {} } },
+    '@nsh/harmonyos': { initLogging() {} },
+    '../components/PawsCoreGateway': { installPawsHost() { return { vpn: { onAbilityForeground() {} }, attachMainWindow() {}, dispose() {} }; } },
+    '@ohos.window': { default: { AvoidAreaType: { TYPE_SYSTEM: 0, TYPE_CUTOUT: 1, TYPE_NAVIGATION_INDICATOR: 4 } } },
+    'libpaws_ui.so': { default: { configureAppHome() {}, setPhysicalNetwork() {}, configureUiLocale() {}, configureSystemColorMode() {}, seedGeodataFromRawfiles() { return 0; } } },
+    '../common/Errors': loadArkts('entry/src/main/ets/common/Errors.ets', { globals: { Error } }),
+    '../vpnability/VpnConfig': { setPawsBundleName() {} },
+    '../vpnability/UnderlyingNetwork': { getPhysicalNetwork: async () => ({ netId: 1 }) },
+    '../automation/DebugAutomation': { runDebugAutomation: async () => {} },
+    '../plugins/VpnPlugin': { VpnPlugin: class {} },
+    './MeshOffer': meshOffer,
+  });
+  const ability = new EntryAbility();
+  const id = 'a'.repeat(32);
+  const token = 'b'.repeat(64);
+  ability.onCreate({ parameters: {
+    'ohos.aafwk.param.callerBundleName': 'com.eazytier.eazytier',
+    pawsMeshOffer: `${id}.41000.${token}`,
+  } }, {});
+  await until(() => writes.includes(`/files/paws-link-${id}`), 'cold-start grant write');
+  assert.deepEqual(toasts, [], 'no toast before UIContext exists');
+  const content = deferred();
+  const win = {
+    async setWindowLayoutFullScreen() {},
+    getWindowAvoidArea() { return {}; },
+    setUIContent() { return content.promise; },
+    getUIContext() { return { getPromptAction() { return { showToast(opts) { toasts.push(opts.message); } }; } }; },
+    on() {},
+    off() {},
+  };
+  const loading = ability.loadWindowStageContent({ async getMainWindow() { return win; } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(toasts, [], 'toast waits for setUIContent');
+  content.resolve();
+  await loading;
+  assert.deepEqual(toasts, [meshOffer.MESH_OFFER_SAVED_MESSAGE]);
 });
 
 function configModule() {

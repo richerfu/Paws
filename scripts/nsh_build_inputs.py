@@ -66,7 +66,7 @@ def cargo_metadata(manifest_path):
     if result.returncode:
         raise ValueError(
             'Cannot resolve locked OHOS NSH dependencies; run cargo fetch --locked '
-            '--target aarch64-unknown-linux-ohos for scripts/nsh-harmonyos-runner first: '
+            'for scripts/nsh-harmonyos-runner first: '
             + result.stderr[-2000:].strip()
         )
     return json.loads(result.stdout)

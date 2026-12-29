@@ -17,9 +17,9 @@ fn word(ip: &[u8], i: usize) -> usize {
     u16::from_be_bytes([ip[i], ip[i + 1]]) as usize
 }
 
-pub(super) fn parse(data: &[u8]) -> Option<Packet> {
+fn parse_packet(data: &[u8], require_full_length: bool) -> Option<Packet> {
     match data.first()? >> 4 {
-        4 if data.len() >= 20 && word(data, 2) == data.len() => {
+        4 if data.len() >= 20 && (!require_full_length || word(data, 2) == data.len()) => {
             let h = (data[0] as usize & 15) * 4;
             if h < 20 || h > data.len() {
                 return None;
@@ -35,7 +35,7 @@ pub(super) fn parse(data: &[u8]) -> Option<Packet> {
                 more: flags & 8192 != 0,
             })
         }
-        6 if data.len() >= 40 && word(data, 4) + 40 == data.len() => {
+        6 if data.len() >= 40 && (!require_full_length || word(data, 4) + 40 == data.len()) => {
             let mut p = Packet {
                 src: IpAddr::V6(std::net::Ipv6Addr::from(
                     <[u8; 16]>::try_from(&data[8..24]).ok()?,
@@ -71,6 +71,14 @@ pub(super) fn parse(data: &[u8]) -> Option<Packet> {
         }
         _ => None,
     }
+}
+
+pub(super) fn parse(data: &[u8]) -> Option<Packet> {
+    parse_packet(data, true)
+}
+
+fn parse_embedded(data: &[u8]) -> Option<Packet> {
+    parse_packet(data, false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,6 +156,72 @@ impl Packet {
             data[10..12].copy_from_slice(&check.to_be_bytes());
         }
         Some(())
+    }
+    pub fn is_icmp_error(self, data: &[u8]) -> bool {
+        self.offset == 0
+            && !self.more
+            && self.transport + 8 <= data.len()
+            && ((self.protocol == 1 && matches!(data[self.transport], 3 | 11 | 12))
+                || (self.protocol == 58 && matches!(data[self.transport], 1..=4)))
+    }
+    pub fn embedded_flow(self, data: &[u8], lease: IpAddr) -> Option<Flow> {
+        if !self.is_icmp_error(data) {
+            return None;
+        }
+        let embedded = &data[self.transport + 8..];
+        let inner = parse_embedded(embedded)?;
+        if inner.src != lease {
+            return None;
+        }
+        inner.flow(embedded, false)
+    }
+    pub fn translate_icmp_error(self, data: &mut [u8], lease: IpAddr, local: IpAddr) -> Option<()> {
+        if !self.is_icmp_error(data) {
+            return None;
+        }
+        let t = self.transport;
+        let inner_start = t + 8;
+        let inner = parse_embedded(&data[inner_start..])?;
+        if inner.src != lease {
+            return None;
+        }
+        match (self.src, lease, local) {
+            (IpAddr::V4(_), IpAddr::V4(_), IpAddr::V4(local_v4))
+                if self.protocol == 1 && inner.src.is_ipv4() =>
+            {
+                let local_bytes = local_v4.octets();
+                data[inner_start + 12..inner_start + 16].copy_from_slice(&local_bytes);
+                data[inner_start + 10..inner_start + 12].fill(0);
+                let inner_check = ip_checksum(&data[inner_start..inner_start + inner.transport]);
+                data[inner_start + 10..inner_start + 12]
+                    .copy_from_slice(&inner_check.to_be_bytes());
+                data[t + 2..t + 4].fill(0);
+                let icmp_check = ip_checksum(&data[t..]);
+                data[t + 2..t + 4].copy_from_slice(&icmp_check.to_be_bytes());
+                data[16..20].copy_from_slice(&local_bytes);
+                data[10..12].fill(0);
+                let outer_check = ip_checksum(&data[..t]);
+                data[10..12].copy_from_slice(&outer_check.to_be_bytes());
+                Some(())
+            }
+            (IpAddr::V6(_), IpAddr::V6(_), IpAddr::V6(local_v6))
+                if self.protocol == 58 && inner.src.is_ipv6() =>
+            {
+                let local_bytes = local_v6.octets();
+                data[inner_start + 8..inner_start + 24].copy_from_slice(&local_bytes);
+                data[24..40].copy_from_slice(&local_bytes);
+                data[t + 2..t + 4].fill(0);
+                let mut pseudo = Vec::with_capacity(40 + data.len() - t);
+                pseudo.extend_from_slice(&data[8..40]);
+                pseudo.extend_from_slice(&((data.len() - t) as u32).to_be_bytes());
+                pseudo.extend_from_slice(&58u32.to_be_bytes());
+                pseudo.extend_from_slice(&data[t..]);
+                let icmp_check = ip_checksum(&pseudo);
+                data[t + 2..t + 4].copy_from_slice(&icmp_check.to_be_bytes());
+                Some(())
+            }
+            _ => None,
+        }
     }
 }
 

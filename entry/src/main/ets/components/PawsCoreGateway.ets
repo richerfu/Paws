@@ -1,4 +1,3 @@
-import { promptAction } from "@kit.ArkUI";
 import { ConfigurationConstant, common } from "@kit.AbilityKit";
 import { deviceInfo } from "@kit.BasicServicesKit";
 import { fileIo, picker } from "@kit.CoreFileKit";
@@ -175,7 +174,13 @@ export class PawsHostServices {
     surface.setOpenUrlHandler((uri: string): boolean => {
       if (uri === "paws://open-easytier") {
         void this.context.startAbility({ bundleName: "com.eazytier.eazytier", abilityName: "EntryAbility" })
-          .catch((): void => { promptAction.showToast({ message: "请先安装 EasyTier" }); });
+          .catch((): void => {
+            try {
+              this.mainWindow?.getUIContext().getPromptAction().showToast({ message: "请先安装 EasyTier" });
+            } catch (err) {
+              hilog.warn(0x0000, "PawsNsh", "toast display unavailable %{public}s", describeError(err));
+            }
+          });
         return true;
       }
       const install = uri.match(/^clash:\/\/install-config\?url=([^&]+)$/);

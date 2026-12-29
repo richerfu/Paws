@@ -98,3 +98,51 @@ async fn ipv6_lease_changes_keep_real_udp_checksums_and_filter_unrelated_replies
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[tokio::test]
+async fn bridge_survives_transient_relay_send_error_and_forwards_subsequent_packets() {
+    let dir = std::env::temp_dir().join(format!("mesh-bridge-err-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let (tun, device) = UnixDatagram::pair().unwrap();
+    let service = MeshService {
+        enabled: true,
+        network_id: "d".repeat(32),
+        cidrs: vec!["10.42.0.0/24".into()],
+        ..Default::default()
+    };
+    let options = VpnOptions {
+        addresses: vec!["172.19.0.1/30".into()],
+        ..Default::default()
+    };
+    let bridge =
+        MeshBridge::start(tun.as_raw_fd(), dir.join("paws"), vec![service], options).unwrap();
+    let engine_fd = unsafe { libc::dup(bridge.engine_fd()) };
+    assert!(engine_fd >= 0);
+    let engine_std = unsafe {
+        use std::os::fd::FromRawFd;
+        std::os::unix::net::UnixDatagram::from_raw_fd(engine_fd)
+    };
+    engine_std.set_nonblocking(true).unwrap();
+    let engine = UnixDatagram::from_std(engine_std).unwrap();
+
+    // Send a datagram larger than typical UnixDatagram SO_SNDBUF on macOS/Linux
+    // to trigger EMSGSIZE on relay.send(), then verify a normal packet still flows.
+    let oversized = vec![0x45u8; 65500];
+    let _ = device.send(&oversized).await;
+    let normal = b"non-mesh-normal-packet";
+    timeout(Duration::from_secs(2), async {
+        device.send(normal).await.unwrap();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = engine.recv(&mut buf).await.unwrap();
+            if &buf[..n] == normal {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(bridge);
+    std::fs::remove_dir_all(dir).unwrap();
+}
