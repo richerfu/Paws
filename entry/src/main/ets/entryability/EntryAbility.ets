@@ -39,8 +39,33 @@ export default class EntryAbility extends UIAbility {
   });
   private vpnPlugin?: VpnPlugin;
   private hostServices?: PawsHostServices;
+  private mainWindow?: window.Window;
+  private pendingMeshToast?: string;
   private systemExitRecorder: SystemExitRecorder = new SystemExitRecorder();
   private windowFrameMetrics: WindowFrameMetrics = new WindowFrameMetrics();
+
+  private showToastMessage(message: string): void {
+    try {
+      this.mainWindow?.getUIContext().getPromptAction().showToast({ message });
+    } catch (err) {
+      hilog.warn(
+        LOG_DOMAIN,
+        LOG_TAG,
+        "toast display unavailable %{public}s",
+        describeError(err),
+      );
+    }
+  }
+
+  private handleMeshOffer(want: Want): void {
+    void acceptMeshOffer(want, this.context.filesDir, (message: string): void => {
+      if (this.mainWindow) {
+        this.showToastMessage(message);
+      } else {
+        this.pendingMeshToast = message;
+      }
+    });
+  }
 
   private enqueueLifecycleOperation(_name: string, operation: () => Promise<void>): Promise<void> {
     const next = this.lifecycleQueue.then(operation, operation);
@@ -147,7 +172,7 @@ export default class EntryAbility extends UIAbility {
     try {
       setPawsBundleName(this.context.applicationInfo.name);
       this.configureNativeHome();
-      void acceptMeshOffer(want, this.context.filesDir);
+      this.handleMeshOffer(want);
       this.hostServices = installPawsHost(this.context);
       this.vpnPlugin = this.hostServices.vpn;
       this.resolveVpnPluginReady?.(this.vpnPlugin);
@@ -194,7 +219,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   public onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    void acceptMeshOffer(want, this.context.filesDir);
+    this.handleMeshOffer(want);
     this.systemExitRecorder.drain();
     this.vpnPlugin?.onAbilityForeground();
     void this.enqueueLifecycleOperation("paws-debug-new-want", async (): Promise<void> => {
@@ -214,6 +239,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   public async onDestroy(): Promise<void> {
+    this.mainWindow = undefined;
+    this.pendingMeshToast = undefined;
     this.windowFrameMetrics.dispose();
     this.hostServices?.dispose();
   }
@@ -267,6 +294,12 @@ export default class EntryAbility extends UIAbility {
       const message = describeError(err) || "set UI content failed";
       hilog.error(LOG_DOMAIN, LOG_TAG, "set UI content failed %{public}s", message);
       throw new Error(message);
+    }
+    this.mainWindow = win;
+    if (this.pendingMeshToast !== undefined) {
+      const toast = this.pendingMeshToast;
+      this.pendingMeshToast = undefined;
+      this.showToastMessage(toast);
     }
     this.windowFrameMetrics.start(win, this.context.applicationInfo.debug === true);
   }

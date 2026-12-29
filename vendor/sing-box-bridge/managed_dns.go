@@ -179,15 +179,9 @@ func (t *pawsDNSTransport) compileMatchers(matchers []string) ([]adapter.Headles
 			rules = append(rules, set)
 			continue
 		}
-		expression := "DOMAIN," + matcher
-		if matcher == "*" {
-			expression = "DOMAIN-REGEX,.+"
-		} else if strings.HasPrefix(matcher, "+.") {
-			expression = "DOMAIN-SUFFIX," + strings.TrimPrefix(matcher, "+.")
-		} else if strings.HasPrefix(matcher, "*.") {
-			expression = "DOMAIN-REGEX,^[^.]+(?:\\.[^.]+)*\\." + escapePawsDomain(strings.TrimPrefix(matcher, "*.")) + "$"
-		} else if strings.ContainsAny(matcher, "*+?") {
-			return nil, errors.New("DNS policy wildcard is not representable")
+		expression, err := pawsDNSMatcherExpression(matcher)
+		if err != nil {
+			return nil, err
 		}
 		compiled, err := compilePawsProvider(2, 3, 2, []byte(expression))
 		if err != nil {
@@ -206,16 +200,6 @@ func (t *pawsDNSTransport) compileMatchers(matchers []string) ([]adapter.Headles
 		}
 	}
 	return rules, nil
-}
-func escapePawsDomain(value string) string {
-	var result strings.Builder
-	for _, char := range value {
-		if strings.ContainsRune(`\.^$|()[]{}*+?`, char) {
-			result.WriteByte('\\')
-		}
-		result.WriteRune(char)
-	}
-	return result.String()
 }
 func (t *pawsDNSTransport) Exchange(ctx context.Context, message *D.Msg) (*D.Msg, error) {
 	return t.exchange(ctx, message, 0, true)

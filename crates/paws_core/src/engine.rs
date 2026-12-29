@@ -703,6 +703,8 @@ impl CoreHandle {
             Self::ensure_config_revision_locked(&state, expected_revision)?;
         }
         self.stop_active_engine().await?;
+        let options: VpnOptions = from_json(options_json)?;
+        validate_supported_vpn_options(&options)?;
         let session: Arc<dyn EngineSession> = Arc::new(
             paws_engine_go::GoEngineSession::with_controller(
                 engine,
@@ -724,9 +726,7 @@ impl CoreHandle {
                 session: session.clone(),
             });
         set_engine_log_sink(session.runtime_log_sink());
-        let options: VpnOptions = from_json(options_json)?;
-        validate_supported_vpn_options(&options)?;
-        session
+        if let Err(error) = session
             .start(EngineStart {
                 tun_fd: fd,
                 underlying_network: net_id,
@@ -734,7 +734,11 @@ impl CoreHandle {
                 config,
             })
             .await
-            .map_err(engine_error)?;
+            .map_err(engine_error)
+        {
+            let _ = self.clear_active_engine_session(&session);
+            return Err(error);
+        }
         if let Err(error) = self.start_external_platform_vpn(options_json, attempt_id) {
             return match self.stop_active_engine().await {
                 Ok(()) => Err(error),
@@ -1140,6 +1144,7 @@ impl CoreHandle {
             .await
             .map_err(engine_error);
         if result.is_err() {
+            let _ = self.clear_active_engine_session(&session);
             meow_common::clear_host_resolver();
         }
         self.lock_state()?.meow_runtime_ready = result.is_ok();
@@ -1163,28 +1168,32 @@ impl CoreHandle {
         }
         Ok(())
     }
+    fn clear_active_engine_session(
+        &self,
+        session: &Arc<dyn EngineSession>,
+    ) -> Result<bool, PawsError> {
+        let mut active = self
+            .active_engine
+            .lock()
+            .map_err(|_| PawsError::Core("active engine lock poisoned".into()))?;
+        if active
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.session, session))
+        {
+            *active = None;
+            set_engine_log_sink(None);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
     pub(super) async fn stop_active_engine(&self) -> Result<(), PawsError> {
         self.engine_observation_lane.cancel_and_join().await;
         let Some(session) = self.active_engine_session()? else {
             return Ok(());
         };
         session.stop().await.map_err(engine_error)?;
-        let removed = {
-            let mut active = self
-                .active_engine
-                .lock()
-                .map_err(|_| PawsError::Core("active engine lock poisoned".into()))?;
-            if active
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(&current.session, &session))
-            {
-                *active = None;
-                set_engine_log_sink(None);
-                true
-            } else {
-                false
-            }
-        };
+        let removed = self.clear_active_engine_session(&session)?;
         if removed && session.engine() == VpnEngine::Meow {
             meow_common::clear_host_resolver();
             self.lock_state()?.meow_runtime_ready = false;
@@ -2481,6 +2490,59 @@ mod tests {
             }
         }
         server.abort();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn enable_test_mesh(core: &CoreHandle) {
+        let mut state = core.lock_state().unwrap();
+        let id = state.profiles.active_profile().unwrap().to_owned();
+        let mut draft = state.profiles.override_draft(&id).unwrap();
+        draft.options.mesh.push(paws_model::MeshService {
+            network_id: "a".repeat(32),
+            name: "Lab".into(),
+            enabled: true,
+            cidrs: vec!["10.42.0.0/24".into()],
+            domains: vec!["et.net".into()],
+            ..Default::default()
+        });
+        state.profiles.save_overrides(&id, draft).unwrap();
+    }
+
+    #[tokio::test]
+    async fn start_engine_invalid_options_does_not_leak_mesh_bridge() {
+        let (core, mut plan, root) = prepared_core();
+        enable_test_mesh(&core);
+        let invalid_options = VpnOptions {
+            engine: VpnEngine::Mihomo,
+            stack: "unsupported-stack".into(),
+            ..VpnOptions::default()
+        };
+        plan.options = invalid_options.clone();
+        let options_json = to_json(&invalid_options).unwrap();
+        let plan_json = to_json(&plan).unwrap();
+        let (tun, _peer) = tokio::net::UnixDatagram::pair().unwrap();
+        use std::os::fd::AsRawFd;
+        assert!(core
+            .start_engine(tun.as_raw_fd(), 0, &options_json, "attempt-a", &plan_json)
+            .await
+            .is_err());
+        assert!(core.active_engine.lock().unwrap().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn start_engine_failed_start_clears_active_engine_and_mesh_bridge() {
+        let (core, plan, root) = prepared_core();
+        enable_test_mesh(&core);
+        let options_json = to_json(&plan.options).unwrap();
+        let plan_json = to_json(&plan).unwrap();
+        let (tun, _peer) = tokio::net::UnixDatagram::pair().unwrap();
+        use std::os::fd::AsRawFd;
+        assert!(core
+            .start_engine(tun.as_raw_fd(), 0, &options_json, "attempt-a", &plan_json)
+            .await
+            .is_err());
+        assert!(core.active_engine.lock().unwrap().is_none());
         let _ = fs::remove_dir_all(root);
     }
 }

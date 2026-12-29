@@ -238,8 +238,17 @@ impl Route {
             return None;
         }
         let relay = self.discovery(p);
-        if !relay && p.dst != self.lease(local.is_ipv4())? {
+        let lease = self.lease(local.is_ipv4())?;
+        if !relay && p.dst != lease {
             return None;
+        }
+        if !relay && p.is_icmp_error(data) {
+            if !self.policy.inbound || !self.routes.iter().any(|n| n.contains(&p.src)) {
+                let flow = p.embedded_flow(data, lease)?;
+                *self.replies.get_mut(&flow)? = Instant::now();
+            }
+            p.translate_icmp_error(data, lease, local)?;
+            return Some(());
         }
         let frag_key = (p.src, p.protocol, p.fragment);
         if !self.policy.inbound || !self.routes.iter().any(|n| n.contains(&p.src)) {
@@ -369,7 +378,21 @@ async fn pump(
                     }
                 }
             }
-            relay.send(data).await?;
+            if let Err(err) = relay.send(data).await {
+                match err.kind() {
+                    io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::NotConnected => return Err(err),
+                    _ => {
+                        tracing::debug!(
+                            %err,
+                            len = data.len(),
+                            "dropped non-mesh packet forwarding to engine"
+                        );
+                    }
+                }
+            }
         }
     };
     tokio::select! {r=returning=>r,r=dispatch=>r}
