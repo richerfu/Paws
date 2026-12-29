@@ -51,6 +51,7 @@ ipnet = "2"
 libc = "0.2"
 maxminddb = { version = "0.27", features = ["mmap"] }
 regex = "1"
+rquickjs = { package = "quickjs-jit", version = "=0.15.3", default-features = false, features = ["std"] }
 lwip = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", package = "meow-lwip" }
 netstack-smoltcp = "0.2"
 napi-build-ohos = "1.2.0"

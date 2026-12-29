@@ -16,3 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 url.workspace = true
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+rquickjs.workspace = true
