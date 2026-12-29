@@ -1,12 +1,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use nsh_base::button;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::about::ABOUT_LINKS;
 use crate::connection_state::connection_state;
+use crate::model::ThemeMode;
 use crate::product_copy::copy_pair;
 use crate::proxy_groups::is_manual_selector;
 use crate::ui::context::{
@@ -20,84 +22,278 @@ use crate::ui::controls::{
 use crate::ui::icons::{IconName, icon};
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{
-    FinishKind, ListRowProps, apply_finish, card, detail_row, hint_text, list_row, list_surface,
-    section_header, separator,
+    FinishKind, apply_finish, card, detail_row, focus_ring, grouped_inset_surface, hint_text,
+    section_header, separator, soft_icon_badge,
 };
-use crate::ui::tokens::{Palette, StatusTone, font_xs, spacing};
+use crate::ui::tokens::{Palette, StatusTone, font_sm, font_xs, pointer, spacing};
+
+struct ToolRowSpec {
+    page: Page,
+    copy_key: &'static str,
+    icon: IconName,
+    badge_bg: AdaptiveColor,
+    badge_fg: AdaptiveColor,
+    summary: String,
+}
+
+fn engine_short_label(engine: &str, zh: bool) -> String {
+    match engine {
+        "" | "auto" => {
+            if zh {
+                "自动".to_owned()
+            } else {
+                "Auto".to_owned()
+            }
+        }
+        "mihomo" => "Mihomo".to_owned(),
+        "singbox" | "sing-box" => "sing-box".to_owned(),
+        "meow" => "Meow".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'static) -> AnyElement {
+    let min_h = if pointer() { 44.0 } else { 54.0 };
+    button()
+        .test_id(&format!("tool-{}", spec.page.as_str()))
+        .accessibility_label(title.clone())
+        .w_full()
+        .min_w_0()
+        .min_h(px(min_h))
+        .px(px(14.0))
+        .py(px(if pointer() { 8.0 } else { 10.0 }))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|s| s.bg(Palette::hover()))
+        .active(|s| s.bg(Palette::SOFT))
+        .focus_visible(focus_ring)
+        .on_press(on_press)
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(soft_icon_badge(spec.icon, spec.badge_bg, spec.badge_fg))
+                .child(
+                    text(title)
+                        .flex_1()
+                        .min_w_0()
+                        .number_of_lines(1)
+                        .text_size(px(font_sm()))
+                        .line_height(px(20.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Palette::TEXT),
+                ),
+        )
+        .child(
+            view()
+                .flex_shrink(1.0)
+                .min_w_0()
+                .max_w(percentage(46.0))
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    text(spec.summary)
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .number_of_lines(1)
+                        .text_size(px(12.5))
+                        .line_height(px(17.0))
+                        .tabular_nums()
+                        .text_color(Palette::MUTED),
+                )
+                .child(view().flex_shrink_0().child(icon(
+                    IconName::ChevronRight,
+                    15.0,
+                    Palette::FAINT,
+                ))),
+        )
+        .into_element()
+}
 
 pub fn tools_page() -> AnyElement {
     let ui = use_app();
-    let sections: Vec<(&str, &str, Vec<(Page, &str, IconName)>)> = vec![
-        (
-            "偏好",
-            "Preferences",
-            vec![
-                (Page::Settings, "nav-settings", IconName::SlidersHorizontal),
-                (Page::Appearance, "page-tr-001", IconName::Palette),
-            ],
-        ),
-        (
-            "网络",
-            "Network",
-            vec![
-                (Page::Connections, "nav-connections", IconName::ListFilter),
-                (Page::Resources, "nav-resources", IconName::Layers),
-                (Page::Logs, "nav-logs", IconName::FileText),
-            ],
-        ),
-        (
-            "工具",
-            "Tools",
-            vec![
-                (
-                    Page::Diagnostics,
-                    "diagnostics-title",
-                    IconName::ShieldCheck,
-                ),
-                (Page::Backups, "backup-title", IconName::Download),
-                (Page::Converter, "page-tr-002", IconName::RefreshCw),
-                (Page::About, "nav-about", IconName::Info),
-            ],
-        ),
-    ];
-
     let layout = use_layout();
     scroll()
         .flex_1()
         .child(dynamic(move || {
             let l = layout.get();
             let u = ui.clone();
+            let zh = u.chinese.get();
+
+            let network_summary = match u.client.config() {
+                Some(cfg) if cfg.active_profile.is_some() => {
+                    let eng = engine_short_label(&cfg.vpn_options.engine, zh);
+                    if cfg.vpn_options.mtu > 0 {
+                        format!("{eng} · MTU {}", cfg.vpn_options.mtu)
+                    } else {
+                        eng
+                    }
+                }
+                _ => u.tr("VPN、DNS 与端口", "VPN, DNS & ports"),
+            };
+
+            let appearance_summary = {
+                let prefs = u.prefs();
+                let theme_lbl = match ThemeMode::from_pref(&prefs.theme) {
+                    ThemeMode::Light => u.t("浅色", "Light"),
+                    ThemeMode::Dark => u.t("深色", "Dark"),
+                    ThemeMode::System => u.t("跟随系统", "System"),
+                };
+                let lang_lbl = match prefs.language.as_str() {
+                    "zh_cn" => "简体中文",
+                    "en" => "English",
+                    _ if zh => "简体中文",
+                    _ => "English",
+                };
+                format!("{theme_lbl} · {lang_lbl}")
+            };
+
+            let connections_summary = u.tr("活动连接与请求", "Active & history");
+
+            let logs_summary = if u.log_recording.get() {
+                u.tr("记录中 · 运行日志", "Recording")
+            } else {
+                u.tr("运行日志与归档", "Runtime & archives")
+            };
+
+            let about_summary = u
+                .client
+                .domains()
+                .summary()
+                .map(|s| s.app_version.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .map(|v| {
+                    if v.starts_with('v') || v.starts_with('V') {
+                        v
+                    } else {
+                        format!("v{v}")
+                    }
+                })
+                .unwrap_or_else(|| u.tr("版本与隐私", "Version & privacy"));
+
+            let sections: Vec<(&str, &str, Vec<ToolRowSpec>)> = vec![
+                (
+                    "偏好",
+                    "Preferences",
+                    vec![
+                        ToolRowSpec {
+                            page: Page::Settings,
+                            copy_key: "nav-settings",
+                            icon: IconName::SlidersHorizontal,
+                            badge_bg: Palette::accent_fill(),
+                            badge_fg: Palette::ACCENT,
+                            summary: network_summary,
+                        },
+                        ToolRowSpec {
+                            page: Page::Appearance,
+                            copy_key: "page-tr-001",
+                            icon: IconName::Palette,
+                            badge_bg: Palette::violet_fill(),
+                            badge_fg: Palette::VIOLET,
+                            summary: appearance_summary,
+                        },
+                    ],
+                ),
+                (
+                    "网络",
+                    "Network",
+                    vec![
+                        ToolRowSpec {
+                            page: Page::Connections,
+                            copy_key: "nav-connections",
+                            icon: IconName::ListFilter,
+                            badge_bg: Palette::info_fill(),
+                            badge_fg: Palette::INFO,
+                            summary: connections_summary,
+                        },
+                        ToolRowSpec {
+                            page: Page::Resources,
+                            copy_key: "nav-resources",
+                            icon: IconName::Layers,
+                            badge_bg: Palette::success_fill(),
+                            badge_fg: Palette::SUCCESS,
+                            summary: u.tr("分流规则与资源", "Rules & GeoData"),
+                        },
+                        ToolRowSpec {
+                            page: Page::Logs,
+                            copy_key: "nav-logs",
+                            icon: IconName::FileText,
+                            badge_bg: Palette::warning_fill(),
+                            badge_fg: Palette::WARNING,
+                            summary: logs_summary,
+                        },
+                    ],
+                ),
+                (
+                    "工具",
+                    "Tools",
+                    vec![
+                        ToolRowSpec {
+                            page: Page::Diagnostics,
+                            copy_key: "diagnostics-title",
+                            icon: IconName::ShieldCheck,
+                            badge_bg: Palette::success_fill(),
+                            badge_fg: Palette::SUCCESS,
+                            summary: u.tr("连通检测与恢复", "Checks & probe"),
+                        },
+                        ToolRowSpec {
+                            page: Page::Backups,
+                            copy_key: "backup-title",
+                            icon: IconName::Download,
+                            badge_bg: Palette::info_fill(),
+                            badge_fg: Palette::INFO,
+                            summary: u.tr("本地与 WebDAV", "Local & WebDAV"),
+                        },
+                        ToolRowSpec {
+                            page: Page::Converter,
+                            copy_key: "page-tr-002",
+                            icon: IconName::RefreshCw,
+                            badge_bg: Palette::violet_fill(),
+                            badge_fg: Palette::VIOLET,
+                            summary: u.tr("订阅格式与规则", "Format & rules"),
+                        },
+                        ToolRowSpec {
+                            page: Page::About,
+                            copy_key: "nav-about",
+                            icon: IconName::Info,
+                            badge_bg: Palette::INSET,
+                            badge_fg: Palette::MUTED,
+                            summary: about_summary,
+                        },
+                    ],
+                ),
+            ];
+
+            let divider_inset = if pointer() { 54.0 } else { 58.0 };
             let mut body = view()
                 .w_full()
                 .px(px(l.inset))
                 .pt(px(l.inset))
                 .pb(px(spacing::XXL))
                 .gap(px(spacing::SECTION));
-            for (szh, sen, rows) in &sections {
-                let len = rows.len();
+            for (szh, sen, rows) in sections {
                 let list_rows: Vec<AnyElement> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (pg, copy_key, ic))| {
-                        let (zh, en) = copy_pair(copy_key).unwrap_or(("", ""));
+                    .into_iter()
+                    .map(|spec| {
+                        let (row_zh, row_en) = copy_pair(spec.copy_key).unwrap_or(("", ""));
+                        let title = u.tr(row_zh, row_en);
                         let u_nav = u.clone();
-                        let target_page = *pg;
-                        list_row(ListRowProps {
-                            test_id: Some(format!("tool-{}", target_page.as_str())),
-                            title: u.tr(zh, en),
-                            icon: Some(*ic),
-                            disclosure: true,
-                            divider: idx + 1 < len,
-                            on_press: Some(Box::new(move || u_nav.navigate(target_page, None))),
-                            ..Default::default()
-                        })
+                        let target_page = spec.page;
+                        settings_nav_row(spec, title, move || u_nav.navigate(target_page, None))
                     })
                     .collect();
                 body = body.child(
                     view()
                         .gap(px(spacing::SM))
                         .child(section_header(u.tr(szh, sen), None, None))
-                        .child(list_surface(None, list_rows)),
+                        .child(grouped_inset_surface(None, list_rows, divider_inset)),
                 );
             }
             body
@@ -293,7 +489,10 @@ pub fn diagnostics_page() -> AnyElement {
             if busy {
                 return;
             }
-            let Some(cur_st) = u_p.client.state() else {
+            let Some(session) = u_p
+                .client
+                .with_status_untracked(|s| s.map(|x| x.vpn_session_id.clone()))
+            else {
                 return;
             };
             let sub_group = if probe_route.get_untracked() == "group" {
@@ -302,7 +501,6 @@ pub fn diagnostics_page() -> AnyElement {
                 None
             };
             let sub_url = url.get_untracked();
-            let session = cur_st.vpn_session_id.clone();
             let selected_node = sub_group
                 .as_deref()
                 .and_then(|gname| {
@@ -328,494 +526,657 @@ pub fn diagnostics_page() -> AnyElement {
             let u_r = u_p.clone();
             let al_r = al_p.clone();
             u_p.client.spawn_task(async move {
-                let val: Option<ProbeReply> = u_r
+                let reply = u_r
                     .client
-                    .run_typed(
+                    .send(
                         "diagnostics.probe",
                         json!({ "group": sub_group, "url": sub_url }),
-                        None,
                     )
                     .await;
-                if al_r.get()
-                    && u_r
-                        .client
-                        .state()
-                        .is_some_and(|st| st.vpn_session_id == session)
+                if !al_r.get() {
+                    return;
+                }
+                if !u_r
+                    .client
+                    .status()
+                    .is_some_and(|st| st.vpn_session_id == session)
                 {
                     batch(|| {
-                        let prefix = val
-                            .as_ref()
-                            .map(|v| format!("{} ms · ", v.delay))
-                            .unwrap_or_default();
-                        result.set(format!("{prefix}{target_lbl} · {sub_url}"));
-                        result_error.set(if val.is_some() {
-                            String::new()
-                        } else {
-                            let err = u_r.client.error_text();
-                            if err.is_empty() {
-                                u_r.tr("探测失败，请重试。", "Probe failed. Please retry.")
-                            } else {
-                                err
-                            }
-                        });
-                        result_session
-                            .set(val.map(|v| v.session_id).or(session).unwrap_or_default());
+                        result.set(format!("{target_lbl} · {sub_url}"));
+                        result_error.set(u_r.tr(
+                            "探测期间连接会话已变化，请重新探测。",
+                            "VPN session changed during probe. Please run the probe again.",
+                        ));
+                        result_session.set(session.unwrap_or_default());
                         result_time.set(unix_iso_now());
                     });
+                    return;
                 }
+                let parsed = match reply {
+                    Ok(val) => serde_json::from_value::<ProbeReply>(val)
+                        .map_err(|e| format!("Invalid response payload: {e}")),
+                    Err(err) => Err(err),
+                };
+                batch(|| match parsed {
+                    Ok(v) => {
+                        result.set(format!("{} ms · {target_lbl} · {sub_url}", v.delay));
+                        result_error.set(String::new());
+                        result_session.set(v.session_id);
+                        result_time.set(unix_iso_now());
+                    }
+                    Err(err) => {
+                        result.set(format!("{target_lbl} · {sub_url}"));
+                        result_error.set(if err.is_empty() {
+                            u_r.tr("探测失败，请重试。", "Probe failed. Please retry.")
+                        } else {
+                            err
+                        });
+                        result_session.set(session.unwrap_or_default());
+                        result_time.set(unix_iso_now());
+                    }
+                });
             });
         })
     };
 
+    let diag_struct_memo = computed({
+        let zh_sig = ui.chinese;
+        move || {
+            let l = layout.get();
+            (l.inset, l.gap, l.overview, zh_sig.get())
+        }
+    });
+    let url_ok_memo = computed(move || valid_https_url(&url.get()));
+    let diag_busy_memo = computed({
+        let c = ui.client.clone();
+        move || {
+            [
+                "diagnostics.probe",
+                "diagnostics.watchSet",
+                "diagnostics.watchGet",
+            ]
+            .iter()
+            .any(|cmd| c.is_pending(cmd))
+        }
+    });
+
     scroll()
         .flex_1()
         .child(dynamic(move || {
-            let l = layout.get();
+            let (inset, gap, overview, _zh) = diag_struct_memo.get();
             let u = ui.clone();
-            let current = u.client.state().unwrap_or_default();
-            let summary = u.client.domains().summary().unwrap_or_default();
-            let busy = ["diagnostics.probe", "diagnostics.watchSet", "diagnostics.watchGet"]
-                .iter()
-                .any(|c| u.client.is_pending(c));
-            let w_now = watch.get();
-            let g_now = group.get();
-            let url_now = url.get();
-            let pr_now = probe_route.get();
-            let url_ok = valid_https_url(&url_now);
-            let selector = summary
-                .groups
-                .iter()
-                .any(|g| g.name == g_now && is_manual_selector(g));
+            untracked(|| {
+                let make_recovery_card = {
+                    let u_rec = u.clone();
+                    let sw_rec = save_watch.clone();
+                    move || -> AnyElement {
+                        let u_d = u_rec.clone();
+                        let sw_d = sw_rec.clone();
+                        dynamic(move || {
+                            let u = u_d.clone();
+                            let summary = u.client.domains().summary().unwrap_or_default();
+                            let busy = diag_busy_memo.get();
+                            let w_now = watch.get();
+                            let g_now = group.get();
+                            let pr_now = probe_route.get();
+                            let url_ok = url_ok_memo.get();
+                            let selector = summary
+                                .groups
+                                .iter()
+                                .any(|g| g.name == g_now && is_manual_selector(g));
 
-            let check_tone = |state: &str| -> StatusTone {
-                match state {
-                    "passed" => StatusTone::Success,
-                    "failed" => StatusTone::Danger,
-                    "notApplicable" => StatusTone::Neutral,
-                    _ => StatusTone::Warning,
-                }
-            };
-            let check_value = |state: &str| -> String {
-                match state {
-                    "passed" => u.tr("通过", "Passed"),
-                    "failed" => u.tr("失败", "Failed"),
-                    "notApplicable" => u.tr("不适用", "Not applicable"),
-                    _ => u.tr("未测试", "Not tested"),
-                }
-            };
+                            let mut items = vec![toggle_switch(
+                                None,
+                                u.tr("启用自动恢复", "Enable recovery"),
+                                Some(u.t("仅支持手动 Selector 策略组", "Manual Selector groups only")),
+                                move || w_now.enabled,
+                                busy
+                                    || (!w_now.enabled
+                                        && (pr_now != "group" || !selector || !url_ok)),
+                                false,
+                                false,
+                                {
+                                    let sw = sw_d.clone();
+                                    move |next| sw(next)
+                                },
+                            )];
+                            if w_now.enabled {
+                                items.push(hint_text(
+                                    format!("{} · {}", w_now.group, w_now.url),
+                                    false,
+                                ));
+                                let sw = sw_d.clone();
+                                let w_group = w_now.group.clone();
+                                let w_url = w_now.url.clone();
+                                let pr_not_group = pr_now != "group";
+                                let u_btn = u.clone();
+                                items.push(
+                                    dynamic(move || {
+                                        let same_target =
+                                            w_group == group.get() && w_url == url.get();
+                                        let sw_in = sw.clone();
+                                        action_button(ActionProps {
+                                            id: None,
+                                            label: u_btn.tr("保存当前探测目标", "Save current target"),
+                                            kind: ActionKind::Secondary,
+                                            disabled: busy
+                                                || pr_not_group
+                                                || !selector
+                                                || !url_ok_memo.get()
+                                                || same_target,
+                                            on_press: Rc::new(move || sw_in(true)),
+                                            ..Default::default()
+                                        })
+                                    })
+                                    .into_element(),
+                                );
+                            }
+                            if pr_now != "group" || !selector {
+                                items.push(hint_text(
+                                    u.tr(
+                                        "请切换到指定策略组检测，并选择手动 Selector 分组来设置自动恢复。",
+                                        "Choose a specific manual Selector group to configure recovery.",
+                                    ),
+                                    false,
+                                ));
+                            }
+                            card(
+                                Some(u.t("自动恢复", "Automatic recovery")),
+                                None,
+                                None,
+                                false,
+                                items,
+                            )
+                        })
+                        .into_element()
+                    }
+                };
 
-            let cur_health = health.get().filter(|h| {
-                current.vpn_running
-                    && current.vpn_session_id.as_deref() == Some(h.session.as_str())
-                    && current.active_engine.as_deref() == Some(h.engine.as_str())
-            });
+                let status_card = {
+                    let u_st = u.clone();
+                    let lh_st = load_health.clone();
+                    dynamic(move || {
+                        let u = u_st.clone();
+                        let status = u.client.status().unwrap_or_default();
+                        let dns_state = u
+                            .client
+                            .with_dns(|d| d.map(|x| x.dns.clone()).unwrap_or_default());
+                        let busy = diag_busy_memo.get();
 
-            let make_recovery_card = || -> AnyElement {
-                let mut items = vec![toggle_switch(
-                    None,
-                    u.tr("启用自动恢复", "Enable recovery"),
-                    Some(u.t("仅支持手动 Selector 策略组", "Manual Selector groups only")),
-                    move || w_now.enabled,
-                    busy || (!w_now.enabled && (pr_now != "group" || !selector || !url_ok)),
-                    false,
-                    false,
-                    {
-                        let sw = save_watch.clone();
-                        move |next| sw(next)
-                    },
-                )];
-                if w_now.enabled {
-                    items.push(hint_text(format!("{} · {}", w_now.group, w_now.url), false));
-                    let sw = save_watch.clone();
-                    items.push(action_button(ActionProps {
-                        id: None,
-                        label: u.tr("保存当前探测目标", "Save current target"),
-                        kind: ActionKind::Secondary,
-                        disabled: busy
-                            || pr_now != "group"
-                            || !selector
-                            || !url_ok
-                            || (w_now.group == g_now && w_now.url == url_now),
-                        on_press: Rc::new(move || sw(true)),
-                        ..Default::default()
-                    }));
-                }
-                if pr_now != "group" || !selector {
-                    items.push(hint_text(
-                        u.tr(
-                            "请切换到指定策略组检测，并选择手动 Selector 分组来设置自动恢复。",
-                            "Choose a specific manual Selector group to configure recovery.",
-                        ),
-                        false,
-                    ));
-                }
-                card(
-                    Some(u.t("自动恢复", "Automatic recovery")),
-                    None,
-                    None,
-                    false,
-                    items,
-                )
-            };
+                        let check_tone = |state: &str| -> StatusTone {
+                            match state {
+                                "passed" => StatusTone::Success,
+                                "failed" => StatusTone::Danger,
+                                "notApplicable" => StatusTone::Neutral,
+                                _ => StatusTone::Warning,
+                            }
+                        };
+                        let check_value = |state: &str| -> String {
+                            match state {
+                                "passed" => u.tr("通过", "Passed"),
+                                "failed" => u.tr("失败", "Failed"),
+                                "notApplicable" => u.tr("不适用", "Not applicable"),
+                                _ => u.tr("未测试", "Not tested"),
+                            }
+                        };
 
-            let vpn_state = connection_state(
-                &current.vpn_lifecycle,
-                current.vpn_running,
-                current.network_protected,
-                u.client.vpn_operation().map(Into::into),
-            );
-            let vpn_tone = if current.vpn_running {
-                if current.network_protected && current.network_protect_error.is_none() {
-                    StatusTone::Success
-                } else {
-                    StatusTone::Warning
-                }
-            } else {
-                StatusTone::Neutral
-            };
-            let vpn_lbl = if vpn_state == crate::connection_state::ConnectionState::Protected {
-                u.tr("已连接", "Connected")
-            } else if current.vpn_running {
-                u.tr("保护未确认", "Protection unconfirmed")
-            } else {
-                u.tr("未连接", "Disconnected")
-            };
-
-            let mut status_items = vec![detail_row(None, "VPN", vpn_lbl, Some(vpn_tone), false, false)];
-            if current.vpn_running || current.vpn_lifecycle == "starting" {
-                let c_stop = u.client.clone();
-                status_items.push(action_button(ActionProps {
-                    id: Some("diagnostics-stop".to_owned()),
-                    label: u.tr("停止连接", "Stop connection"),
-                    icon: Some(IconName::Stop),
-                    kind: ActionKind::Stop,
-                    loading: u.client.vpn_operation()
-                        == Some(crate::model::VpnAction::Stop),
-                    on_press: Rc::new(move || {
-                        let c = c_stop.clone();
-                        let c_s = c_stop.clone();
-                        c_s.spawn_task(async move {
-                            let _ = c.run("vpn.stop", json!({})).await;
+                        let cur_health = health.get().filter(|h| {
+                            status.vpn_running
+                                && status.vpn_session_id.as_deref() == Some(h.session.as_str())
+                                && status.active_engine.as_deref() == Some(h.engine.as_str())
                         });
-                    }),
-                    ..Default::default()
-                }));
-            }
-            let prot_state = if current.network_protect_error.is_some() {
-                "failed"
-            } else if current.network_protected {
-                "passed"
-            } else {
-                "notTested"
-            };
-            let dns_h = cur_health.as_ref().map(|h| h.dns.as_str()).unwrap_or("notTested");
-            let tcp_h = cur_health.as_ref().map(|h| h.node_tcp.as_str()).unwrap_or("notTested");
-            let https_h = cur_health.as_ref().map(|h| h.https.as_str()).unwrap_or("notTested");
-            let cfg_s = if current.engine_loaded { "passed" } else { "notTested" };
 
-            status_items.extend([
-                detail_row(
-                    None,
-                    u.tr("运行内核", "Active engine"),
-                    current.active_engine.clone().unwrap_or_else(|| "—".to_owned()),
-                    Some(StatusTone::Neutral),
-                    false,
-                    false,
-                ),
-                detail_row(
-                    None,
-                    "DNS",
-                    if current.dns.statistics_available {
-                        format!(
-                            "{} / {} / {}",
-                            current.dns.handled_packets,
-                            current.dns.cache_hits,
-                            current.dns.cache_misses
+                        let vpn_state = connection_state(
+                            &status.vpn_lifecycle,
+                            status.vpn_running,
+                            status.network_protected,
+                            u.client.vpn_operation().map(Into::into),
+                        );
+                        let vpn_tone = if status.vpn_running {
+                            if status.network_protected && status.network_protect_error.is_none() {
+                                StatusTone::Success
+                            } else {
+                                StatusTone::Warning
+                            }
+                        } else {
+                            StatusTone::Neutral
+                        };
+                        let vpn_lbl =
+                            if vpn_state == crate::connection_state::ConnectionState::Protected {
+                                u.tr("已连接", "Connected")
+                            } else if status.vpn_running {
+                                u.tr("保护未确认", "Protection unconfirmed")
+                            } else {
+                                u.tr("未连接", "Disconnected")
+                            };
+
+                        let mut status_items =
+                            vec![detail_row(None, "VPN", vpn_lbl, Some(vpn_tone), false, false)];
+                        if status.vpn_running || status.vpn_lifecycle == "starting" {
+                            let c_stop = u.client.clone();
+                            status_items.push(action_button(ActionProps {
+                                id: Some("diagnostics-stop".to_owned()),
+                                label: u.tr("停止连接", "Stop connection"),
+                                icon: Some(IconName::Stop),
+                                kind: ActionKind::Stop,
+                                loading: u.client.vpn_operation()
+                                    == Some(crate::model::VpnAction::Stop),
+                                on_press: Rc::new(move || {
+                                    let c = c_stop.clone();
+                                    let c_s = c_stop.clone();
+                                    c_s.spawn_task(async move {
+                                        let _ = c.run("vpn.stop", json!({})).await;
+                                    });
+                                }),
+                                ..Default::default()
+                            }));
+                        }
+                        let prot_state = if status.network_protect_error.is_some() {
+                            "failed"
+                        } else if status.network_protected {
+                            "passed"
+                        } else {
+                            "notTested"
+                        };
+                        let dns_h = cur_health
+                            .as_ref()
+                            .map(|h| h.dns.as_str())
+                            .unwrap_or("notTested");
+                        let tcp_h = cur_health
+                            .as_ref()
+                            .map(|h| h.node_tcp.as_str())
+                            .unwrap_or("notTested");
+                        let https_h = cur_health
+                            .as_ref()
+                            .map(|h| h.https.as_str())
+                            .unwrap_or("notTested");
+                        let cfg_s = if status.engine_loaded {
+                            "passed"
+                        } else {
+                            "notTested"
+                        };
+
+                        status_items.extend([
+                            detail_row(
+                                None,
+                                u.tr("运行内核", "Active engine"),
+                                status
+                                    .active_engine
+                                    .clone()
+                                    .unwrap_or_else(|| "—".to_owned()),
+                                Some(StatusTone::Neutral),
+                                false,
+                                false,
+                            ),
+                            detail_row(
+                                None,
+                                "DNS",
+                                if dns_state.statistics_available {
+                                    format!(
+                                        "{} / {} / {}",
+                                        dns_state.handled_packets,
+                                        dns_state.cache_hits,
+                                        dns_state.cache_misses
+                                    )
+                                } else {
+                                    u.tr(
+                                        "当前内核未提供统计",
+                                        "Statistics unavailable from the engine",
+                                    )
+                                },
+                                None,
+                                false,
+                                false,
+                            ),
+                            separator(),
+                            detail_row(
+                                None,
+                                u.tr("配置载入", "Configuration"),
+                                check_value(cfg_s),
+                                Some(check_tone(cfg_s)),
+                                false,
+                                false,
+                            ),
+                            detail_row(
+                                None,
+                                u.tr("出站保护", "Outbound protection"),
+                                check_value(prot_state),
+                                Some(check_tone(prot_state)),
+                                false,
+                                false,
+                            ),
+                            detail_row(
+                                None,
+                                "DNS",
+                                check_value(dns_h),
+                                Some(check_tone(dns_h)),
+                                false,
+                                false,
+                            ),
+                            detail_row(
+                                None,
+                                u.tr("节点 TCP", "Node TCP"),
+                                check_value(tcp_h),
+                                Some(check_tone(tcp_h)),
+                                false,
+                                false,
+                            ),
+                            detail_row(
+                                None,
+                                "HTTPS",
+                                check_value(https_h),
+                                Some(check_tone(https_h)),
+                                false,
+                                false,
+                            ),
+                            action_button(ActionProps {
+                                id: Some("refresh-checks".to_owned()),
+                                label: u.tr("刷新检测状态", "Refresh checks"),
+                                icon: Some(IconName::RefreshCw),
+                                kind: ActionKind::Secondary,
+                                loading: u.client.is_pending("diagnostics.healthGet"),
+                                disabled: busy,
+                                on_press: {
+                                    let lh = lh_st.clone();
+                                    Rc::new(move || lh(true))
+                                },
+                                ..Default::default()
+                            }),
+                        ]);
+                        if let Some(ref err) = status.network_protect_error
+                            && !err.is_empty()
+                        {
+                            status_items.push(page_error(
+                                Some("diagnostics-protection-error"),
+                                err.clone(),
+                                true,
+                            ));
+                        }
+                        card(
+                            Some(u.t("连接状态", "Connection status")),
+                            None,
+                            None,
+                            false,
+                            status_items,
                         )
-                    } else {
-                        u.tr("当前内核未提供统计", "Statistics unavailable from the engine")
-                    },
-                    None,
-                    false,
-                    false,
-                ),
-                separator(),
-                detail_row(
-                    None,
-                    u.tr("配置载入", "Configuration"),
-                    check_value(cfg_s),
-                    Some(check_tone(cfg_s)),
-                    false,
-                    false,
-                ),
-                detail_row(
-                    None,
-                    u.tr("出站保护", "Outbound protection"),
-                    check_value(prot_state),
-                    Some(check_tone(prot_state)),
-                    false,
-                    false,
-                ),
-                detail_row(None, "DNS", check_value(dns_h), Some(check_tone(dns_h)), false, false),
-                detail_row(
-                    None,
-                    u.tr("节点 TCP", "Node TCP"),
-                    check_value(tcp_h),
-                    Some(check_tone(tcp_h)),
-                    false,
-                    false,
-                ),
-                detail_row(
-                    None,
-                    "HTTPS",
-                    check_value(https_h),
-                    Some(check_tone(https_h)),
-                    false,
-                    false,
-                ),
-                action_button(ActionProps {
-                    id: Some("refresh-checks".to_owned()),
-                    label: u.tr("刷新检测状态", "Refresh checks"),
-                    icon: Some(IconName::RefreshCw),
-                    kind: ActionKind::Secondary,
-                    loading: u.client.is_pending("diagnostics.healthGet"),
-                    disabled: busy,
-                    on_press: {
-                        let lh = load_health.clone();
-                        Rc::new(move || lh(true))
-                    },
-                    ..Default::default()
-                }),
-            ]);
-            if let Some(ref err) = current.network_protect_error
-                && !err.is_empty()
-            {
-                status_items.push(page_error(
-                    Some("diagnostics-protection-error"),
-                    err.clone(),
-                    true,
-                ));
-            }
-
-            let mut col1 = view().min_w_0().gap(px(spacing::SECTION)).child(card(
-                Some(u.t("连接状态", "Connection status")),
-                None,
-                None,
-                false,
-                status_items,
-            ));
-            if l.overview {
-                col1 = col1.flex_1().child(make_recovery_card());
-            } else {
-                col1 = col1.w_full();
-            }
-
-            // Probe card
-            let mut probe_items = vec![select_menu(
-                None,
-                u.tr("检测路径", "Probe route"),
-                move || probe_route.get(),
-                vec![
-                    ChoiceOption::simple("current", u.tr("当前连接", "Current connection")),
-                    ChoiceOption::simple("group", u.tr("指定策略组", "Specific proxy group")),
-                ],
-                busy,
-                move |next| probe_route.set(next),
-            )];
-
-            if pr_now == "group" {
-                let g_opts: Vec<ChoiceOption> = summary
-                    .groups
-                    .iter()
-                    .map(|g| ChoiceOption::simple(g.name.clone(), g.name.clone()))
-                    .collect();
-                let ch_g = changed.clone();
-                probe_items.push(select_menu(
-                    None,
-                    u.tr("策略组", "Proxy group"),
-                    move || group.get(),
-                    g_opts,
-                    busy,
-                    move |val| {
-                        ch_g.set(true);
-                        group.set(val);
-                    },
-                ));
-                let sel_node = summary
-                    .groups
-                    .iter()
-                    .find(|g| g.name == g_now)
-                    .and_then(|g| {
-                        g.effective_selected_node
-                            .clone()
-                            .or_else(|| g.selected.clone())
                     })
-                    .unwrap_or_else(|| u.tr("未知", "Unknown"));
-                let cur_sel_val = if g_now.is_empty() {
-                    u.tr("请选择策略组", "Select a proxy group")
-                } else {
-                    format!("{g_now} → {sel_node}")
+                    .into_element()
                 };
-                probe_items.push(detail_row(
-                    None,
-                    u.tr("当前选择", "Current selection"),
-                    cur_sel_val,
-                    None,
-                    false,
-                    false,
-                ));
-                probe_items.push(hint_text(
-                    u.tr(
-                        "仅检测该组的当前选择，不代表规则模式下的实际出口。套餐信息等占位节点通常无法连接。",
-                        "Tests only this group's selection, which may differ from rule-based routing. Subscription information placeholders usually cannot connect.",
-                    ),
-                    false,
-                ));
-            }
 
-            let preset_opts = vec![
-                ChoiceOption::simple("https://www.gstatic.com/generate_204", "Gstatic 204"),
-                ChoiceOption::simple("https://cp.cloudflare.com/generate_204", "Cloudflare"),
-                ChoiceOption::simple("https://github.com/robots.txt", "GitHub"),
-                ChoiceOption::simple("custom", u.tr("自定义", "Custom")),
-            ];
-            let ch_p = changed.clone();
-            probe_items.push(select_menu(
-                None,
-                u.tr("预设目标", "Target preset"),
-                move || {
-                    let cur = url.get();
-                    if matches!(
-                        cur.as_str(),
-                        "https://www.gstatic.com/generate_204"
-                            | "https://cp.cloudflare.com/generate_204"
-                            | "https://github.com/robots.txt"
-                    ) {
-                        cur
-                    } else {
-                        "custom".to_owned()
-                    }
-                },
-                preset_opts,
-                busy,
-                move |val| {
-                    if val != "custom" {
-                        ch_p.set(true);
+                let mut col1 = view()
+                    .min_w_0()
+                    .gap(px(spacing::SECTION))
+                    .child(status_card);
+                if overview {
+                    col1 = col1.flex_1().child(make_recovery_card());
+                } else {
+                    col1 = col1.w_full();
+                }
+
+                // Probe route & group controls (isolated from Probe URL keystrokes)
+                let probe_route_section = {
+                    let u_pr = u.clone();
+                    let ch_pr = changed.clone();
+                    dynamic(move || {
+                        let u = u_pr.clone();
+                        let summary = u.client.domains().summary().unwrap_or_default();
+                        let busy = diag_busy_memo.get();
+                        let pr_now = probe_route.get();
+                        let g_now = group.get();
+                        let mut sec = view().gap(px(spacing::SM)).child(select_menu(
+                            None,
+                            u.tr("检测路径", "Probe route"),
+                            move || probe_route.get(),
+                            vec![
+                                ChoiceOption::simple(
+                                    "current",
+                                    u.tr("当前连接", "Current connection"),
+                                ),
+                                ChoiceOption::simple(
+                                    "group",
+                                    u.tr("指定策略组", "Specific proxy group"),
+                                ),
+                            ],
+                            busy,
+                            move |next| probe_route.set(next),
+                        ));
+                        if pr_now == "group" {
+                            let g_opts: Vec<ChoiceOption> = summary
+                                .groups
+                                .iter()
+                                .map(|g| ChoiceOption::simple(g.name.clone(), g.name.clone()))
+                                .collect();
+                            let ch_g = ch_pr.clone();
+                            sec = sec.child(select_menu(
+                                None,
+                                u.tr("策略组", "Proxy group"),
+                                move || group.get(),
+                                g_opts,
+                                busy,
+                                move |val| {
+                                    ch_g.set(true);
+                                    group.set(val);
+                                },
+                            ));
+                            let sel_node = summary
+                                .groups
+                                .iter()
+                                .find(|g| g.name == g_now)
+                                .and_then(|g| {
+                                    g.effective_selected_node
+                                        .clone()
+                                        .or_else(|| g.selected.clone())
+                                })
+                                .unwrap_or_else(|| u.tr("未知", "Unknown"));
+                            let cur_sel_val = if g_now.is_empty() {
+                                u.tr("请选择策略组", "Select a proxy group")
+                            } else {
+                                format!("{g_now} → {sel_node}")
+                            };
+                            sec = sec
+                                .child(detail_row(
+                                    None,
+                                    u.tr("当前选择", "Current selection"),
+                                    cur_sel_val,
+                                    None,
+                                    false,
+                                    false,
+                                ))
+                                .child(hint_text(
+                                    u.tr(
+                                        "仅检测该组的当前选择，不代表规则模式下的实际出口。套餐信息等占位节点通常无法连接。",
+                                        "Tests only this group's selection, which may differ from rule-based routing. Subscription information placeholders usually cannot connect.",
+                                    ),
+                                    false,
+                                ));
+                        }
+                        sec
+                    })
+                    .into_element()
+                };
+
+                let preset_opts = vec![
+                    ChoiceOption::simple("https://www.gstatic.com/generate_204", "Gstatic 204"),
+                    ChoiceOption::simple("https://cp.cloudflare.com/generate_204", "Cloudflare"),
+                    ChoiceOption::simple("https://github.com/robots.txt", "GitHub"),
+                    ChoiceOption::simple("custom", u.tr("自定义", "Custom")),
+                ];
+                let ch_p = changed.clone();
+                let preset_menu = select_menu(
+                    None,
+                    u.tr("预设目标", "Target preset"),
+                    move || {
+                        let cur = url.get();
+                        if matches!(
+                            cur.as_str(),
+                            "https://www.gstatic.com/generate_204"
+                                | "https://cp.cloudflare.com/generate_204"
+                                | "https://github.com/robots.txt"
+                        ) {
+                            cur
+                        } else {
+                            "custom".to_owned()
+                        }
+                    },
+                    preset_opts,
+                    false,
+                    move |val| {
+                        if val != "custom" && !diag_busy_memo.get_untracked() {
+                            ch_p.set(true);
+                            url.set(val);
+                        }
+                    },
+                );
+
+                // Persistent Probe URL input — never destroyed on keystrokes.
+                let mut url_fp = FieldProps::with_signal(u.tr("探测地址", "Probe URL"), url);
+                url_fp.keyboard_type = KeyboardType::Url;
+                {
+                    let ch_u = changed.clone();
+                    url_fp.on_change = Rc::new(move |val| {
+                        if diag_busy_memo.get_untracked() {
+                            return;
+                        }
+                        ch_u.set(true);
                         url.set(val);
-                    }
-                },
-            ));
+                    });
+                }
+                let url_input_el = text_field(url_fp);
+                let url_err_hint = when(
+                    move || !url_ok_memo.get(),
+                    {
+                        let u_h = u.clone();
+                        move || {
+                            hint_text(
+                                u_h.tr(
+                                    "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
+                                    "Enter an HTTPS URL without credentials, query or fragment.",
+                                ),
+                                true,
+                            )
+                        }
+                    },
+                )
+                .into_element();
 
-            let mut url_fp = FieldProps::with_signal(u.tr("探测地址", "Probe URL"), url);
-            url_fp.keyboard_type = KeyboardType::Url;
-            url_fp.disabled = busy;
-            {
-                let ch_u = changed.clone();
-                url_fp.on_change = Rc::new(move |val| {
-                    ch_u.set(true);
-                    url.set(val);
-                });
-            }
-            probe_items.push(text_field(url_fp));
-            if !url_ok {
-                probe_items.push(hint_text(
-                    u.tr(
-                        "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
-                        "Enter an HTTPS URL without credentials, query or fragment.",
-                    ),
-                    true,
-                ));
-            }
-            probe_items.push(action_button(ActionProps {
-                id: Some("diagnostics-probe".to_owned()),
-                label: if current.vpn_running {
-                    u.tr("开始探测", "Run probe")
-                } else {
-                    u.tr("请先连接 VPN", "Connect VPN first")
-                },
-                kind: ActionKind::Primary,
-                loading: u.client.is_pending("diagnostics.probe"),
-                disabled: busy || !current.vpn_running || (pr_now == "group" && g_now.is_empty()) || !url_ok,
-                on_press: probe_fn.clone(),
-                ..Default::default()
-            }));
+                let probe_action_and_result = {
+                    let u_res = u.clone();
+                    let pf_res = probe_fn.clone();
+                    dynamic(move || {
+                        let u = u_res.clone();
+                        let status = u.client.status().unwrap_or_default();
+                        let busy = diag_busy_memo.get();
+                        let pr_now = probe_route.get();
+                        let g_now = group.get();
+                        let url_ok = url_ok_memo.get();
+                        let mut sec = view().gap(px(spacing::SM)).child(action_button(ActionProps {
+                            id: Some("diagnostics-probe".to_owned()),
+                            label: if status.vpn_running {
+                                u.tr("开始探测", "Run probe")
+                            } else {
+                                u.tr("请先连接 VPN", "Connect VPN first")
+                            },
+                            kind: ActionKind::Primary,
+                            loading: u.client.is_pending("diagnostics.probe"),
+                            disabled: busy
+                                || !status.vpn_running
+                                || (pr_now == "group" && g_now.is_empty())
+                                || !url_ok,
+                            on_press: pf_res.clone(),
+                            ..Default::default()
+                        }));
 
-            let r_str = result.get();
-            let r_err = result_error.get();
-            if !r_str.is_empty() {
-                let same_sess =
-                    current.vpn_running && current.vpn_session_id.as_deref() == Some(result_session.get().as_str());
-                let r_tone = if same_sess {
-                    if !r_err.is_empty() {
-                        StatusTone::Danger
-                    } else {
-                        StatusTone::Success
-                    }
-                } else {
-                    StatusTone::Neutral
+                        let r_str = result.get();
+                        let r_err = result_error.get();
+                        if !r_str.is_empty() {
+                            let same_sess = status.vpn_running
+                                && status.vpn_session_id.as_deref()
+                                    == Some(result_session.get().as_str());
+                            let r_tone = if same_sess {
+                                if !r_err.is_empty() {
+                                    StatusTone::Danger
+                                } else {
+                                    StatusTone::Success
+                                }
+                            } else {
+                                StatusTone::Neutral
+                            };
+                            let sess_txt = if same_sess {
+                                u.tr("当前会话", "Current session")
+                            } else {
+                                u.tr("历史会话结果", "Previous session result")
+                            };
+                            sec = sec.child(detail_row(
+                                None,
+                                u.tr("最近探测", "Last probe"),
+                                format!("{r_str}\n{}\n{sess_txt}", result_time.get()),
+                                Some(r_tone),
+                                false,
+                                true,
+                            ));
+                        }
+                        if !r_err.is_empty() {
+                            sec = sec
+                                .child(hint_text(
+                                    u.tr(
+                                        "目标探测失败，请检查上方检测路径、所选节点及目标网址。",
+                                        "Target probe failed. Check the route, selected node and target URL above.",
+                                    ),
+                                    true,
+                                ))
+                                .child(page_error(Some("diagnostics-probe-error"), r_err, true));
+                        }
+                        sec
+                    })
+                    .into_element()
                 };
-                let sess_txt = if same_sess {
-                    u.tr("当前会话", "Current session")
-                } else {
-                    u.tr("历史会话结果", "Previous session result")
-                };
-                probe_items.push(detail_row(
+
+                let probe_items = vec![
+                    probe_route_section,
+                    preset_menu,
+                    url_input_el,
+                    url_err_hint,
+                    probe_action_and_result,
+                ];
+
+                let mut col2 = view().min_w_0().gap(px(spacing::SECTION)).child(card(
+                    Some(u.t("目标服务探测", "Target service probe")),
                     None,
-                    u.tr("最近探测", "Last probe"),
-                    format!("{r_str}\n{}\n{sess_txt}", result_time.get()),
-                    Some(r_tone),
+                    None,
                     false,
-                    true,
+                    probe_items,
                 ));
-            }
-            if !r_err.is_empty() {
-                probe_items.push(hint_text(
-                    u.tr(
-                        "目标探测失败，请检查上方检测路径、所选节点及目标网址。",
-                        "Target probe failed. Check the route, selected node and target URL above.",
-                    ),
-                    true,
-                ));
-                probe_items.push(page_error(Some("diagnostics-probe-error"), r_err, true));
-            }
+                if !overview {
+                    col2 = col2.w_full().child(make_recovery_card());
+                } else {
+                    col2 = col2.flex_1();
+                }
 
-            let mut col2 = view().min_w_0().gap(px(spacing::SECTION)).child(card(
-                Some(u.t("目标服务探测", "Target service probe")),
-                None,
-                None,
-                false,
-                probe_items,
-            ));
-            if !l.overview {
-                col2 = col2.w_full().child(make_recovery_card());
-            } else {
-                col2 = col2.flex_1();
-            }
+                let mut cols = view().w_full().items_start();
+                if overview {
+                    cols = cols.flex_row().gap(px(gap));
+                } else {
+                    cols = cols.flex_col().gap(px(spacing::SECTION));
+                }
 
-            let mut cols = view().w_full().items_start();
-            if l.overview {
-                cols = cols.flex_row().gap(px(l.gap));
-            } else {
-                cols = cols.flex_col().gap(px(spacing::SECTION));
-            }
-
-            let u_adv = u.clone();
-            view()
-                .w_full()
-                .px(px(l.inset))
-                .pt(px(l.inset))
-                .pb(px(spacing::XXL))
-                .gap(px(spacing::SECTION))
-                .child(action_row(vec![action_button(ActionProps {
-                    id: Some("diagnostics-advanced".to_owned()),
-                    label: u.tr("高级诊断", "Advanced diagnostics"),
-                    icon: Some(IconName::Stethoscope),
-                    kind: ActionKind::Secondary,
-                    small: true,
-                    on_press: Rc::new(move || u_adv.navigate(Page::AdvancedDiagnostics, None)),
-                    ..Default::default()
-                })]))
-                .child(cols.child(col1).child(col2))
+                let u_adv = u.clone();
+                view()
+                    .w_full()
+                    .px(px(inset))
+                    .pt(px(inset))
+                    .pb(px(spacing::XXL))
+                    .gap(px(spacing::SECTION))
+                    .child(action_row(vec![action_button(ActionProps {
+                        id: Some("diagnostics-advanced".to_owned()),
+                        label: u.tr("高级诊断", "Advanced diagnostics"),
+                        icon: Some(IconName::Stethoscope),
+                        kind: ActionKind::Secondary,
+                        small: true,
+                        on_press: Rc::new(move || u_adv.navigate(Page::AdvancedDiagnostics, None)),
+                        ..Default::default()
+                    })]))
+                    .child(cols.child(col1).child(col2))
+            })
         }))
         .into_element()
 }
@@ -844,154 +1205,33 @@ pub fn advanced_diagnostics_page() -> AnyElement {
         move || u_busy.client.is_pending("diagnostics.serviceDns"),
     );
 
+    let adv_struct_memo = computed({
+        let zh_sig = ui.chinese;
+        move || (layout.get().inset, zh_sig.get())
+    });
+    let domains_empty_memo = computed(move || domains.with(|d| d.trim().is_empty()));
+
     scroll()
         .flex_1()
         .child(dynamic(move || {
-            let l = layout.get();
+            let (inset, _zh) = adv_struct_memo.get();
             let u = ui.clone();
-            let busy = u.client.pending() > 0;
-            let groups = u
-                .client
-                .domains()
-                .summary()
-                .map(|s| s.groups)
-                .unwrap_or_default();
-            let opts: Vec<ChoiceOption> = groups
-                .into_iter()
-                .map(|g| ChoiceOption::simple(g.name.clone(), g.name))
-                .collect();
-
-            let mut dom_fp = FieldProps::with_signal(u.tr("域名列表", "Domains"), domains);
-            dom_fp.placeholder = Some("example.com, example.net".to_owned());
-            dom_fp.disabled = busy;
-
-            let u_doh = u.clone();
-            let al_doh = alive.clone();
-            let apply_btn = action_button(ActionProps {
-                id: None,
-                label: u.tr("应用 DoH 策略", "Apply DoH policy"),
-                kind: ActionKind::Primary,
-                loading: u.client.is_pending("diagnostics.serviceDns"),
-                disabled: busy || group.get().is_empty() || domains.get().trim().is_empty(),
-                on_press: Rc::new(move || {
-                    let submitted = domains.get_untracked();
-                    let g = group.get_untracked();
-                    let rev = u_doh.client.state().map(|s| s.config_revision).unwrap_or(0);
-                    let u_r = u_doh.clone();
-                    let al_r = al_doh.clone();
-                    u_doh.client.spawn_task(async move {
-                        let res = u_r
+            untracked(|| {
+                let group_select = {
+                    let u_gs = u.clone();
+                    dynamic(move || {
+                        let u = u_gs.clone();
+                        let busy = u.client.pending() > 0;
+                        let groups = u
                             .client
-                            .run_raw(
-                                "diagnostics.serviceDns",
-                                json!({
-                                    "domains": submitted,
-                                    "group": g,
-                                    "expectedRevision": rev,
-                                }),
-                                Some(u_r.tr("域名 DoH 策略已应用", "Domain DoH policy applied")),
-                            )
-                            .await;
-                        if al_r.get() && res.is_some() && domains.get_untracked() == submitted {
-                            domains.set(String::new());
-                        }
-                    });
-                }),
-                ..Default::default()
-            });
-
-            let u_gen = u.clone();
-            let al_gen = alive.clone();
-            let mut rep_items = vec![action_button(ActionProps {
-                id: Some("generate-report".to_owned()),
-                label: u.tr("生成报告", "Generate report"),
-                kind: ActionKind::Secondary,
-                loading: u.client.is_pending("diagnostics.report"),
-                disabled: busy,
-                on_press: Rc::new(move || {
-                    let u_r = u_gen.clone();
-                    let al_r = al_gen.clone();
-                    u_gen.client.spawn_task(async move {
-                        let val: Option<String> = u_r
-                            .client
-                            .run_typed("diagnostics.report", json!({}), None)
-                            .await;
-                        if al_r.get()
-                            && let Some(r) = val
-                        {
-                            report.set(r);
-                        }
-                    });
-                }),
-                ..Default::default()
-            })];
-
-            let rep_now = report.get();
-            if !rep_now.is_empty() {
-                let mut rep_fp =
-                    FieldProps::with_signal(u.tr("报告预览", "Report preview"), report_ro);
-                rep_fp.multiline = true;
-                rep_fp.disabled = true;
-                rep_fp.on_change = Rc::new(|_| {});
-                let u_cp = u.clone();
-                let r_cp = rep_now.clone();
-                let u_ex = u.clone();
-                let r_ex = rep_now;
-                rep_items.push(text_field(rep_fp));
-                rep_items.push(action_row(vec![
-                    action_button(ActionProps {
-                        id: None,
-                        label: u.tr("复制报告", "Copy report"),
-                        icon: Some(IconName::FileText),
-                        kind: ActionKind::Secondary,
-                        on_press: Rc::new(move || {
-                            copy_text(
-                                &u_cp,
-                                &r_cp,
-                                &u_cp.tr("已复制诊断报告", "Diagnostic report copied"),
-                            );
-                        }),
-                        ..Default::default()
-                    }),
-                    action_button(ActionProps {
-                        id: None,
-                        label: u.tr("导出报告", "Export report"),
-                        icon: Some(IconName::Download),
-                        kind: ActionKind::Secondary,
-                        disabled: busy,
-                        on_press: Rc::new(move || {
-                            let c = u_ex.client.clone();
-                            let c_s = u_ex.client.clone();
-                            let body = r_ex.clone();
-                            c_s.spawn_task(async move {
-                                let _ = c
-                                    .run(
-                                        "platform.export",
-                                        json!({ "name": "Paws-diagnostics.json", "content": body }),
-                                    )
-                                    .await;
-                            });
-                        }),
-                        ..Default::default()
-                    }),
-                ]));
-            }
-
-            view()
-                .w_full()
-                .px(px(l.inset))
-                .pt(px(l.inset))
-                .pb(px(spacing::XXL))
-                .gap(px(spacing::SECTION))
-                .child(card(
-                    Some(u.t("域名 DoH 策略", "Domain DoH policy")),
-                    Some(u.t(
-                        "通过所选策略组的 Cloudflare DoH 解析",
-                        "Resolve with Cloudflare DoH via the selected group",
-                    )),
-                    None,
-                    false,
-                    vec![
+                            .domains()
+                            .summary()
+                            .map(|s| s.groups)
+                            .unwrap_or_default();
+                        let opts: Vec<ChoiceOption> = groups
+                            .into_iter()
+                            .map(|g| ChoiceOption::simple(g.name.clone(), g.name))
+                            .collect();
                         select_menu(
                             None,
                             u.tr("策略组", "Proxy group"),
@@ -999,22 +1239,190 @@ pub fn advanced_diagnostics_page() -> AnyElement {
                             opts,
                             busy,
                             move |val| group.set(val),
-                        ),
-                        text_field(dom_fp),
-                        hint_text(
-                            u.tr("用逗号分隔多个域名", "Separate domains with commas"),
+                        )
+                    })
+                    .into_element()
+                };
+
+                // Persistent Domains TextInput — never destroyed on keystrokes.
+                let mut dom_fp = FieldProps::with_signal(u.tr("域名列表", "Domains"), domains);
+                dom_fp.placeholder = Some("example.com, example.net".to_owned());
+                let dom_input_el = text_field(dom_fp);
+
+                let apply_btn = {
+                    let u_doh = u.clone();
+                    let al_doh = alive.clone();
+                    dynamic(move || {
+                        let u = u_doh.clone();
+                        let al = al_doh.clone();
+                        let busy = u.client.pending() > 0;
+                        let u_press = u.clone();
+                        action_button(ActionProps {
+                            id: None,
+                            label: u.tr("应用 DoH 策略", "Apply DoH policy"),
+                            kind: ActionKind::Primary,
+                            loading: u.client.is_pending("diagnostics.serviceDns"),
+                            disabled: busy || group.get().is_empty() || domains_empty_memo.get(),
+                            on_press: Rc::new(move || {
+                                let submitted = domains.get_untracked();
+                                let g = group.get_untracked();
+                                let rev = u_press.client.config_revision_untracked();
+                                let u_r = u_press.clone();
+                                let al_r = al.clone();
+                                u_press.client.spawn_task(async move {
+                                    let res = u_r
+                                        .client
+                                        .run_raw(
+                                            "diagnostics.serviceDns",
+                                            json!({
+                                                "domains": submitted,
+                                                "group": g,
+                                                "expectedRevision": rev,
+                                            }),
+                                            Some(u_r.tr(
+                                                "域名 DoH 策略已应用",
+                                                "Domain DoH policy applied",
+                                            )),
+                                        )
+                                        .await;
+                                    if al_r.get()
+                                        && res.is_some()
+                                        && domains.get_untracked() == submitted
+                                    {
+                                        domains.set(String::new());
+                                    }
+                                });
+                            }),
+                            ..Default::default()
+                        })
+                    })
+                    .into_element()
+                };
+
+                let report_card = {
+                    let u_rep = u.clone();
+                    let al_rep = alive.clone();
+                    dynamic(move || {
+                        let u = u_rep.clone();
+                        let busy = u.client.pending() > 0;
+                        let u_gen = u.clone();
+                        let al_gen = al_rep.clone();
+                        let mut rep_items = vec![action_button(ActionProps {
+                            id: Some("generate-report".to_owned()),
+                            label: u.tr("生成报告", "Generate report"),
+                            kind: ActionKind::Secondary,
+                            loading: u.client.is_pending("diagnostics.report"),
+                            disabled: busy,
+                            on_press: Rc::new(move || {
+                                let u_r = u_gen.clone();
+                                let al_r = al_gen.clone();
+                                u_gen.client.spawn_task(async move {
+                                    let val: Option<String> = u_r
+                                        .client
+                                        .run_typed("diagnostics.report", json!({}), None)
+                                        .await;
+                                    if al_r.get()
+                                        && let Some(r) = val
+                                    {
+                                        report.set(r);
+                                    }
+                                });
+                            }),
+                            ..Default::default()
+                        })];
+
+                        let rep_now = report.get();
+                        if !rep_now.is_empty() {
+                            let mut rep_fp = FieldProps::with_signal(
+                                u.tr("报告预览", "Report preview"),
+                                report_ro,
+                            );
+                            rep_fp.multiline = true;
+                            rep_fp.disabled = true;
+                            rep_fp.on_change = Rc::new(|_| {});
+                            let u_cp = u.clone();
+                            let r_cp = rep_now.clone();
+                            let u_ex = u.clone();
+                            let r_ex = rep_now;
+                            rep_items.push(text_field(rep_fp));
+                            rep_items.push(action_row(vec![
+                                action_button(ActionProps {
+                                    id: None,
+                                    label: u.tr("复制报告", "Copy report"),
+                                    icon: Some(IconName::FileText),
+                                    kind: ActionKind::Secondary,
+                                    on_press: Rc::new(move || {
+                                        copy_text(
+                                            &u_cp,
+                                            &r_cp,
+                                            &u_cp.tr("已复制诊断报告", "Diagnostic report copied"),
+                                        );
+                                    }),
+                                    ..Default::default()
+                                }),
+                                action_button(ActionProps {
+                                    id: None,
+                                    label: u.tr("导出报告", "Export report"),
+                                    icon: Some(IconName::Download),
+                                    kind: ActionKind::Secondary,
+                                    disabled: busy,
+                                    on_press: Rc::new(move || {
+                                        let c = u_ex.client.clone();
+                                        let c_s = u_ex.client.clone();
+                                        let body = r_ex.clone();
+                                        c_s.spawn_task(async move {
+                                            let _ = c
+                                                .run(
+                                                    "platform.export",
+                                                    json!({
+                                                        "name": "Paws-diagnostics.json",
+                                                        "content": body
+                                                    }),
+                                                )
+                                                .await;
+                                        });
+                                    }),
+                                    ..Default::default()
+                                }),
+                            ]));
+                        }
+                        card(
+                            Some(u.t("脱敏诊断报告", "Redacted diagnostic report")),
+                            Some(u.t("不包含订阅密钥", "Subscription secrets are excluded")),
+                            None,
                             false,
-                        ),
-                        apply_btn,
-                    ],
-                ))
-                .child(card(
-                    Some(u.t("脱敏诊断报告", "Redacted diagnostic report")),
-                    Some(u.t("不包含订阅密钥", "Subscription secrets are excluded")),
-                    None,
-                    false,
-                    rep_items,
-                ))
+                            rep_items,
+                        )
+                    })
+                    .into_element()
+                };
+
+                view()
+                    .w_full()
+                    .px(px(inset))
+                    .pt(px(inset))
+                    .pb(px(spacing::XXL))
+                    .gap(px(spacing::SECTION))
+                    .child(card(
+                        Some(u.t("域名 DoH 策略", "Domain DoH policy")),
+                        Some(u.t(
+                            "通过所选策略组的 Cloudflare DoH 解析",
+                            "Resolve with Cloudflare DoH via the selected group",
+                        )),
+                        None,
+                        false,
+                        vec![
+                            group_select,
+                            dom_input_el,
+                            hint_text(
+                                u.tr("用逗号分隔多个域名", "Separate domains with commas"),
+                                false,
+                            ),
+                            apply_btn,
+                        ],
+                    ))
+                    .child(report_card)
+            })
         }))
         .into_element()
 }
@@ -1050,244 +1458,299 @@ pub fn backups_page() -> AnyElement {
         },
     );
 
+    let backups_struct_memo = computed({
+        let zh_sig = ui.chinese;
+        move || {
+            let l = layout.get();
+            (l.inset, l.gap, is_desktop() && l.overview, zh_sig.get())
+        }
+    });
+    let url_ok_memo = computed(move || valid_https_url(&url.get()));
+    let url_invalid_memo = computed(move || !url.with(String::is_empty) && !url_ok_memo.get());
+
     scroll()
         .flex_1()
         .child(dynamic(move || {
-            let l = layout.get();
+            let (inset, gap, two_cols, _zh) = backups_struct_memo.get();
             let u = ui.clone();
-            let busy = u.client.pending() > 0;
-            let url_now = url.get();
-            let url_ok = valid_https_url(&url_now);
-            let two_cols = is_desktop() && l.overview;
-
-            let u_exp = u.clone();
-            let al_exp = alive.clone();
-            let export_btn = action_button(ActionProps {
-                id: None,
-                label: u.tr("导出备份文件…", "Export backup file…"),
-                icon: Some(IconName::Download),
-                kind: ActionKind::Secondary,
-                loading: u.client.is_pending("backups.export"),
-                disabled: busy,
-                on_press: Rc::new(move || {
-                    let u_r = u_exp.clone();
-                    let al_r = al_exp.clone();
-                    u_exp.client.spawn_task(async move {
-                        let content: Option<String> =
-                            u_r.client.run_typed("backups.export", json!({}), None).await;
-                        if al_r.get()
-                            && let Some(c) = content
-                        {
-                            let _ = u_r
-                                .client
-                                .run(
-                                    "platform.export",
-                                    json!({ "name": "Paws-backup.json", "content": c }),
-                                )
-                                .await;
-                        }
-                    });
-                }),
-                ..Default::default()
-            });
-
-            let u_rest = u.clone();
-            let al_rest = alive.clone();
-            let restore_btn = action_button(ActionProps {
-                id: None,
-                label: u.tr("选择备份文件…", "Choose a backup file…"),
-                icon: Some(IconName::FileUp),
-                kind: ActionKind::Secondary,
-                loading: u.client.is_pending("backups.restore"),
-                disabled: busy,
-                on_press: Rc::new(move || {
-                    let u_r = u_rest.clone();
-                    let al_r = al_rest.clone();
-                    u_rest.client.spawn_task(async move {
-                        let file: Option<ImportedFile> = u_r
-                            .client
-                            .run_typed("platform.importFile", json!({}), None)
-                            .await;
-                        if al_r.get()
-                            && let Some(f) = file
-                        {
-                            let title = if u_r.chinese.get() {
-                                format!("从“{}”恢复配置？", f.name)
-                            } else {
-                                format!("Restore profiles from “{}”?", f.name)
-                            };
-                            let desc = u_r.tr(
-                                "来源：本地文件。备份格式未记录生成时间。将新建配置副本，保留现有订阅和当前连接。",
-                                "Source: local file. The backup format has no creation timestamp. Creates profile copies and keeps existing subscriptions and the current connection.",
-                            );
-                            let u_c = u_r.clone();
-                            let f_content = f.content;
-                            confirm_action(
-                                u_r.clone(),
-                                title,
-                                ConfirmationOptions {
-                                    action_label: u_r.tr("恢复配置副本", "Restore profile copies"),
-                                    cancel_label: None,
-                                    description: Some(desc),
-                                    destructive: false,
-                                },
-                                move || {
-                                    let c_s = u_c.client.clone();
-                                    c_s.spawn_task(async move {
-                                        let _ = u_c
+            untracked(|| {
+                let local_card = {
+                    let u_loc = u.clone();
+                    let al_loc = alive.clone();
+                    dynamic(move || {
+                        let u = u_loc.clone();
+                        let busy = u.client.pending() > 0;
+                        let u_exp = u.clone();
+                        let al_exp = al_loc.clone();
+                        let export_btn = action_button(ActionProps {
+                            id: None,
+                            label: u.tr("导出备份文件…", "Export backup file…"),
+                            icon: Some(IconName::Download),
+                            kind: ActionKind::Secondary,
+                            loading: u.client.is_pending("backups.export"),
+                            disabled: busy,
+                            on_press: Rc::new(move || {
+                                let u_r = u_exp.clone();
+                                let al_r = al_exp.clone();
+                                u_exp.client.spawn_task(async move {
+                                    let content: Option<String> = u_r
+                                        .client
+                                        .run_typed("backups.export", json!({}), None)
+                                        .await;
+                                    if al_r.get()
+                                        && let Some(c) = content
+                                    {
+                                        let _ = u_r
                                             .client
-                                            .run_raw(
-                                                "backups.restore",
-                                                json!({ "content": f_content }),
-                                                Some(u_c.tr("备份已恢复", "Backup restored")),
+                                            .run(
+                                                "platform.export",
+                                                json!({ "name": "Paws-backup.json", "content": c }),
                                             )
                                             .await;
-                                    });
-                                },
-                            );
+                                    }
+                                });
+                            }),
+                            ..Default::default()
+                        });
+
+                        let u_rest = u.clone();
+                        let al_rest = al_loc.clone();
+                        let restore_btn = action_button(ActionProps {
+                            id: None,
+                            label: u.tr("选择备份文件…", "Choose a backup file…"),
+                            icon: Some(IconName::FileUp),
+                            kind: ActionKind::Secondary,
+                            loading: u.client.is_pending("backups.restore"),
+                            disabled: busy,
+                            on_press: Rc::new(move || {
+                                let u_r = u_rest.clone();
+                                let al_r = al_rest.clone();
+                                u_rest.client.spawn_task(async move {
+                                    let file: Option<Option<ImportedFile>> = u_r
+                                        .client
+                                        .run_typed("platform.importFile", json!({}), None)
+                                        .await;
+                                    if al_r.get()
+                                        && let Some(Some(f)) = file
+                                    {
+                                        let title = if u_r.chinese.get() {
+                                            format!("从“{}”恢复配置？", f.name)
+                                        } else {
+                                            format!("Restore profiles from “{}”?", f.name)
+                                        };
+                                        let desc = u_r.tr(
+                                            "来源：本地文件。备份格式未记录生成时间。将新建配置副本，保留现有订阅和当前连接。",
+                                            "Source: local file. The backup format has no creation timestamp. Creates profile copies and keeps existing subscriptions and the current connection.",
+                                        );
+                                        let u_c = u_r.clone();
+                                        let f_content = f.content;
+                                        confirm_action(
+                                            u_r.clone(),
+                                            title,
+                                            ConfirmationOptions {
+                                                action_label: u_r
+                                                    .tr("恢复配置副本", "Restore profile copies"),
+                                                cancel_label: None,
+                                                description: Some(desc),
+                                                destructive: false,
+                                            },
+                                            move || {
+                                                let c_s = u_c.client.clone();
+                                                c_s.spawn_task(async move {
+                                                    let _ = u_c
+                                                        .client
+                                                        .run_raw(
+                                                            "backups.restore",
+                                                            json!({ "content": f_content }),
+                                                            Some(u_c.tr(
+                                                                "备份已恢复",
+                                                                "Backup restored",
+                                                            )),
+                                                        )
+                                                        .await;
+                                                });
+                                            },
+                                        );
+                                    }
+                                });
+                            }),
+                            ..Default::default()
+                        });
+
+                        card(
+                            Some(u.t("本地备份", "Local backup")),
+                            None,
+                            None,
+                            false,
+                            vec![
+                                hint_text(
+                                    u.tr(
+                                        "备份包含订阅地址、覆写与节点密钥，请妥善保管。",
+                                        "Backups include subscription URLs, overrides and node secrets. Store them securely.",
+                                    ),
+                                    false,
+                                ),
+                                export_btn,
+                                separator(),
+                                hint_text(
+                                    u.tr(
+                                        "恢复时新建配置副本，保留当前配置与连接状态。",
+                                        "Restoring creates profile copies and preserves the active profile and connection.",
+                                    ),
+                                    false,
+                                ),
+                                restore_btn,
+                            ],
+                        )
+                    })
+                    .into_element()
+                };
+
+                // Persistent WebDAV inputs — editing URL never remounts password field or resets pw_visible.
+                let mut url_fp =
+                    FieldProps::with_signal(u.tr("备份文件地址", "Backup file URL"), url);
+                url_fp.keyboard_type = KeyboardType::Url;
+                url_fp.placeholder = Some("https://example.com/Paws-backup.json".to_owned());
+                let user_fp = FieldProps::with_signal(u.tr("用户名", "Username"), username);
+                let mut pass_fp = FieldProps::with_signal(
+                    u.tr("密码或应用专用密码", "Password or app password"),
+                    password,
+                );
+                pass_fp.password = true;
+
+                let webdav_run = {
+                    let u_w = u.clone();
+                    Rc::new(move |cmd: &'static str| {
+                        let u_r = u_w.clone();
+                        let payload = json!({
+                            "url": url.get_untracked(),
+                            "username": username.get_untracked(),
+                            "password": password.get_untracked(),
+                        });
+                        u_w.client.spawn_task(async move {
+                            let _ = u_r
+                                .client
+                                .run_raw(
+                                    cmd,
+                                    payload,
+                                    Some(u_r.tr("操作已完成", "Operation completed")),
+                                )
+                                .await;
+                        });
+                    })
+                };
+
+                let url_err_el = when(
+                    move || url_invalid_memo.get(),
+                    {
+                        let u_h = u.clone();
+                        move || {
+                            hint_text(
+                                u_h.tr(
+                                    "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
+                                    "Enter an HTTPS URL without credentials, query or fragment.",
+                                ),
+                                true,
+                            )
                         }
-                    });
-                }),
-                ..Default::default()
-            });
+                    },
+                )
+                .into_element();
 
-            let local_card = card(
-                Some(u.t("本地备份", "Local backup")),
-                None,
-                None,
-                false,
-                vec![
-                    hint_text(
-                        u.tr(
-                            "备份包含订阅地址、覆写与节点密钥，请妥善保管。",
-                            "Backups include subscription URLs, overrides and node secrets. Store them securely.",
-                        ),
-                        false,
-                    ),
-                    export_btn,
-                    separator(),
-                    hint_text(
-                        u.tr(
-                            "恢复时新建配置副本，保留当前配置与连接状态。",
-                            "Restoring creates profile copies and preserves the active profile and connection.",
-                        ),
-                        false,
-                    ),
-                    restore_btn,
-                ],
-            );
+                let dav_actions = {
+                    let u_dav = u.clone();
+                    let wr_dav = webdav_run;
+                    dynamic(move || {
+                        let u = u_dav.clone();
+                        let busy = u.client.pending() > 0;
+                        let url_ok = url_ok_memo.get();
+                        let wr_up = wr_dav.clone();
+                        let wr_dl = wr_dav.clone();
+                        let u_dl = u.clone();
+                        action_row(vec![
+                            action_button(ActionProps {
+                                id: None,
+                                label: u.tr("上传备份", "Upload backup"),
+                                kind: ActionKind::Primary,
+                                loading: u.client.is_pending("backups.webdavUpload"),
+                                disabled: !url_ok || busy,
+                                on_press: Rc::new(move || wr_up("backups.webdavUpload")),
+                                ..Default::default()
+                            }),
+                            action_button(ActionProps {
+                                id: None,
+                                label: u.tr("下载并恢复…", "Download and restore…"),
+                                kind: ActionKind::Secondary,
+                                loading: u.client.is_pending("backups.webdavRestore"),
+                                disabled: !url_ok || busy,
+                                on_press: Rc::new(move || {
+                                    let wr = wr_dl.clone();
+                                    let url_dl = url.get_untracked();
+                                    let note = u_dl.tr(
+                                        "将新建配置副本，保留现有订阅与连接。服务器未在恢复前提供备份时间或内容预览。",
+                                        "Creates profile copies and keeps existing subscriptions and connections. The server provides no timestamp or content preview before restore.",
+                                    );
+                                    confirm_action(
+                                        u_dl.clone(),
+                                        u_dl.tr(
+                                            "下载远程备份并恢复？",
+                                            "Download and restore the remote backup?",
+                                        ),
+                                        ConfirmationOptions {
+                                            action_label: u_dl
+                                                .tr("下载并恢复", "Download and restore"),
+                                            cancel_label: None,
+                                            description: Some(format!("{url_dl}\n{note}")),
+                                            destructive: false,
+                                        },
+                                        move || wr("backups.webdavRestore"),
+                                    );
+                                }),
+                                ..Default::default()
+                            }),
+                        ])
+                    })
+                    .into_element()
+                };
 
-            let mut url_fp = FieldProps::with_signal(u.tr("备份文件地址", "Backup file URL"), url);
-            url_fp.keyboard_type = KeyboardType::Url;
-            url_fp.placeholder = Some("https://example.com/Paws-backup.json".to_owned());
-            let user_fp = FieldProps::with_signal(u.tr("用户名", "Username"), username);
-            let mut pass_fp = FieldProps::with_signal(
-                u.tr("密码或应用专用密码", "Password or app password"),
-                password,
-            );
-            pass_fp.password = true;
+                let dav_items = vec![
+                    text_field(url_fp),
+                    text_field(user_fp),
+                    url_err_el,
+                    text_field(pass_fp),
+                    dav_actions,
+                ];
 
-            let webdav_run = {
-                let u_w = u.clone();
-                Rc::new(move |cmd: &'static str| {
-                    let u_r = u_w.clone();
-                    let payload = json!({
-                        "url": url.get_untracked(),
-                        "username": username.get_untracked(),
-                        "password": password.get_untracked(),
-                    });
-                    u_w.client.spawn_task(async move {
-                        let _ = u_r
-                            .client
-                            .run_raw(cmd, payload, Some(u_r.tr("操作已完成", "Operation completed")))
-                            .await;
-                    });
-                })
-            };
+                let dav_card = card(
+                    Some(u.t("WebDAV 备份", "WebDAV backup")),
+                    Some(u.t(
+                        "凭据仅保存在当前页面内存中",
+                        "Credentials remain in memory only",
+                    )),
+                    None,
+                    false,
+                    dav_items,
+                );
 
-            let mut dav_items = vec![text_field(url_fp), text_field(user_fp)];
-            if !url_now.is_empty() && !url_ok {
-                dav_items.push(hint_text(
-                    u.tr(
-                        "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
-                        "Enter an HTTPS URL without credentials, query or fragment.",
-                    ),
-                    true,
-                ));
-            }
-            dav_items.push(text_field(pass_fp));
-
-            let wr_up = webdav_run.clone();
-            let wr_dl = webdav_run;
-            let u_dl = u.clone();
-            let url_dl = url_now;
-            dav_items.push(action_row(vec![
-                action_button(ActionProps {
-                    id: None,
-                    label: u.tr("上传备份", "Upload backup"),
-                    kind: ActionKind::Primary,
-                    loading: u.client.is_pending("backups.webdavUpload"),
-                    disabled: !url_ok || busy,
-                    on_press: Rc::new(move || wr_up("backups.webdavUpload")),
-                    ..Default::default()
-                }),
-                action_button(ActionProps {
-                    id: None,
-                    label: u.tr("下载并恢复…", "Download and restore…"),
-                    kind: ActionKind::Secondary,
-                    loading: u.client.is_pending("backups.webdavRestore"),
-                    disabled: !url_ok || busy,
-                    on_press: Rc::new(move || {
-                        let wr = wr_dl.clone();
-                        let note = u_dl.tr(
-                            "将新建配置副本，保留现有订阅与连接。服务器未在恢复前提供备份时间或内容预览。",
-                            "Creates profile copies and keeps existing subscriptions and connections. The server provides no timestamp or content preview before restore.",
-                        );
-                        confirm_action(
-                            u_dl.clone(),
-                            u_dl.tr("下载远程备份并恢复？", "Download and restore the remote backup?"),
-                            ConfirmationOptions {
-                                action_label: u_dl.tr("下载并恢复", "Download and restore"),
-                                cancel_label: None,
-                                description: Some(format!("{url_dl}\n{note}")),
-                                destructive: false,
-                            },
-                            move || wr("backups.webdavRestore"),
-                        );
-                    }),
-                    ..Default::default()
-                }),
-            ]));
-
-            let dav_card = card(
-                Some(u.t("WebDAV 备份", "WebDAV backup")),
-                Some(u.t(
-                    "凭据仅保存在当前页面内存中",
-                    "Credentials remain in memory only",
-                )),
-                None,
-                false,
-                dav_items,
-            );
-
-            let mut col1 = view().min_w_0().child(local_card);
-            let mut col2 = view().min_w_0().child(dav_card);
-            let mut grid = view().w_full().items_start();
-            if two_cols {
-                col1 = col1.flex_1();
-                col2 = col2.flex_1();
-                grid = grid.flex_row().gap(px(l.gap));
-            } else {
-                col1 = col1.w_full();
-                col2 = col2.w_full();
-                grid = grid.flex_col().gap(px(spacing::SECTION));
-            }
-            view()
-                .w_full()
-                .px(px(l.inset))
-                .pt(px(l.inset))
-                .pb(px(spacing::XXL))
-                .child(grid.child(col1).child(col2))
+                let mut col1 = view().min_w_0().child(local_card);
+                let mut col2 = view().min_w_0().child(dav_card);
+                let mut grid = view().w_full().items_start();
+                if two_cols {
+                    col1 = col1.flex_1();
+                    col2 = col2.flex_1();
+                    grid = grid.flex_row().gap(px(gap));
+                } else {
+                    col1 = col1.w_full();
+                    col2 = col2.w_full();
+                    grid = grid.flex_col().gap(px(spacing::SECTION));
+                }
+                view()
+                    .w_full()
+                    .px(px(inset))
+                    .pt(px(inset))
+                    .pb(px(spacing::XXL))
+                    .child(grid.child(col1).child(col2))
+            })
         }))
         .into_element()
 }
@@ -1304,9 +1767,7 @@ pub fn about_page() -> AnyElement {
             let u = ui.clone();
             let about = u
                 .client
-                .state()
-                .map(|s| s.about)
-                .unwrap_or_default();
+                .with_about(|a| a.map(|d| d.about.clone()).unwrap_or_default());
 
             let render_component = |name: &str,
                                     version: Option<&str>,
@@ -1542,7 +2003,9 @@ pub fn privacy_page() -> AnyElement {
         .child(dynamic(move || {
             let l = layout.get();
             let u = ui.clone();
-            let about = u.client.state().map(|s| s.about).unwrap_or_default();
+            let about = u
+                .client
+                .with_about(|a| a.map(|d| d.about.clone()).unwrap_or_default());
             let _ = font_xs;
 
             let summary_rows: Vec<AnyElement> = about

@@ -131,7 +131,7 @@ def resolve_inputs(root=ROOT):
 
     return {
         'format': 'Paws-nsh-inputs-v2',
-        'hostModel': 'pure-rust-nsh-0.8',
+        'hostModel': 'pure-rust-nsh-0.11',
         'harmonyosRoot': str(harmonyos_root),
         'harmonyosVersion': harmonyos_pkg['version'],
         'nshCoreVersion': nsh_core_pkg['version'],
@@ -150,8 +150,8 @@ def _is_sha256(value):
 
 
 def verify_source_identity(recorded, current):
-    """Reject missing fingerprints and any change to NSH 0.8 or paws-nsh inputs."""
-    if recorded.get('format') != 'Paws-nsh-inputs-v2' or recorded.get('hostModel') != 'pure-rust-nsh-0.8':
+    """Reject missing fingerprints and any change to NSH 0.11 or paws-nsh inputs."""
+    if recorded.get('format') != 'Paws-nsh-inputs-v2' or recorded.get('hostModel') != 'pure-rust-nsh-0.11':
         raise ValueError('NSH SDK build record has an unsupported format; rebuild before reuse')
     digests = (
         recorded.get('harmonyos', {}).get('manifestSha256'),

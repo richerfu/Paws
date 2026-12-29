@@ -216,6 +216,7 @@ impl LeaveRegistration {
 
 #[derive(Clone)]
 pub struct AppContext {
+    pub owner: Owner,
     pub client: CoreClient,
     pub current_route: Memo<Route>,
     pub alive: Rc<Cell<bool>>,
@@ -357,7 +358,7 @@ pub fn use_view_state<T: 'static>(
     {
         return typed;
     }
-    let val = Rc::new(create());
+    let val = Rc::new(ctx.owner.run(create));
     map.insert(key.to_owned(), val.clone());
     val
 }
@@ -398,6 +399,14 @@ impl OverlayGuard {
         Self {
             _counted: counted,
             _overlays: overlays,
+        }
+    }
+
+    pub fn release_now(&self) {
+        if self._counted.replace(false)
+            && let Some(ov) = self._overlays
+        {
+            ov.update(|n| *n = n.saturating_sub(1));
         }
     }
 }
@@ -501,8 +510,20 @@ pub fn use_draft_guard(
 }
 
 pub fn copy_text(ui: &AppContext, text: &str, notice: &str) {
-    let _ = set_clipboard(text.to_owned());
-    ui.client.push_notice(notice);
+    let answer = set_clipboard_text(text.to_owned());
+    let ui_c = ui.clone();
+    let notice = notice.to_owned();
+    ui.client.spawn_task(async move {
+        match answer.await {
+            ClipboardWrite::Written | ClipboardWrite::Requested => {
+                ui_c.client.push_notice(notice);
+            }
+            ClipboardWrite::Failed => {
+                ui_c.client
+                    .push_error(ui_c.tr("无法写入剪贴板", "Unable to write to clipboard"));
+            }
+        }
+    });
 }
 
 pub fn use_domain_interests(inputs: impl Fn() -> Vec<DomainInput> + 'static) {

@@ -29,8 +29,8 @@ use crate::ui::notifications::{
     NotificationCenter, NotificationTone, notification_viewport, provide_notifications,
 };
 use crate::ui::page_error::page_error;
-use crate::ui::surface::{alert_banner, focus_ring, loading_view};
-use crate::ui::tokens::{Palette, StatusTone, chrome, spacing};
+use crate::ui::surface::{FinishKind, alert_banner, apply_finish, focus_ring, loading_view};
+use crate::ui::tokens::{Palette, StatusTone, chrome, radius_card, spacing};
 use crate::yaml_highlight::register_yaml_language;
 
 #[derive(Clone, PartialEq)]
@@ -42,7 +42,6 @@ struct WorkspaceStack {
 struct Workspaces {
     owner: Owner,
     stacks: RefCell<HashMap<String, WorkspaceStack>>,
-    entries: Signal<Vec<WorkspaceStack>>,
     active: Signal<String>,
 }
 
@@ -54,11 +53,10 @@ impl Workspaces {
             routes: signal(vec![root]),
         };
         let mut map = HashMap::new();
-        map.insert(key.to_owned(), initial.clone());
+        map.insert(key.to_owned(), initial);
         Self {
             owner,
             stacks: RefCell::new(map),
-            entries: signal(vec![initial]),
             active: signal(key.to_owned()),
         }
     }
@@ -84,6 +82,12 @@ impl Workspaces {
         })
     }
 
+    fn previous_route(&self) -> Option<Route> {
+        self.current_stack()
+            .routes
+            .with(|r| (r.len() >= 2).then(|| r[r.len() - 2].clone()))
+    }
+
     fn switch(&self, key: &str, make: impl FnOnce() -> Route) {
         if self.stacks.borrow().contains_key(key) {
             if self.active.get() != key {
@@ -95,13 +99,8 @@ impl Workspaces {
             key: key.to_owned(),
             routes: self.owner.run(|| signal(vec![make()])),
         };
-        self.stacks
-            .borrow_mut()
-            .insert(key.to_owned(), created.clone());
-        batch(|| {
-            self.entries.update(|list| list.push(created));
-            self.active.set(key.to_owned());
-        });
+        self.stacks.borrow_mut().insert(key.to_owned(), created);
+        self.active.set(key.to_owned());
     }
 
     fn push(&self, route: Route) {
@@ -144,6 +143,7 @@ pub fn PawsApp(_props: PawsAppProps, _cx: Scope<NoEvent>) -> impl IntoElement {
 }
 
 pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
+    let root_owner = Owner::current();
     let notifications = NotificationCenter::new();
     provide_notifications(notifications.clone());
 
@@ -187,7 +187,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
         }
         seen_note.set(seq);
         untracked(|| {
-            n_note.publish(msg, NotificationTone::Info);
+            n_note.publish(msg, NotificationTone::Success);
         });
     });
 
@@ -383,35 +383,38 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 if c_run.pending() > 0 {
                     return;
                 }
-                let attempted: HashSet<String> = c_run
-                    .state()
-                    .map(|s| {
-                        s.profiles
+                let attempted: HashSet<String> = c_run.with_profiles_untracked(|p| {
+                    p.map(|d| {
+                        d.profiles
                             .iter()
-                            .filter(|p| p.has_source())
-                            .map(|p| p.id.clone())
+                            .filter(|prof| prof.has_source())
+                            .map(|prof| prof.id.clone())
                             .collect()
                     })
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                });
+                let warn_before = c_run.warning_seq();
                 let res = c_run.run("profiles.refreshAll", json!({})).await;
                 if !al.get()
                     || res.is_none()
-                    || c_run.has_warning()
+                    || c_run.warning_seq() != warn_before
                     || !c_run
                         .domains()
                         .ready_for_command(&[DomainName::Config, DomainName::Profiles])
                 {
                     return;
                 }
-                let failed = c_run
-                    .state()
-                    .map(|s| {
-                        s.profiles
+                let failed = c_run.with_profiles_untracked(|p| {
+                    p.map(|d| {
+                        d.profiles
                             .iter()
-                            .filter(|p| attempted.contains(&p.id) && p.last_refresh_error.is_some())
+                            .filter(|prof| {
+                                attempted.contains(&prof.id) && prof.last_refresh_error.is_some()
+                            })
                             .count()
                     })
-                    .unwrap_or(0);
+                    .unwrap_or(0)
+                });
                 let total = attempted.len();
                 let msg = if total > 0 {
                     if zh {
@@ -428,7 +431,11 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 } else {
                     "No subscriptions to refresh".to_owned()
                 };
-                c_run.push_notice(msg);
+                if failed > 0 {
+                    c_run.push_warning(msg);
+                } else {
+                    c_run.push_notice(msg);
+                }
             });
         })
     };
@@ -460,6 +467,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
 
     let chinese = chinese_memo(&client);
     let ui_ctx = AppContext {
+        owner: root_owner,
         client: client.clone(),
         current_route,
         alive: alive.clone(),
@@ -560,41 +568,41 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 move || current_route.get().name,
                 move || layout.get().expanded,
                 move || ch.get(),
+                move || c1.with_summary(|s| s.map(|x| x.app_version.clone()).unwrap_or_default()),
                 move || {
-                    c1.domains()
-                        .summary()
-                        .map(|s| s.app_version)
-                        .unwrap_or_default()
-                },
-                move || {
-                    let Some(st) = c2.state() else {
-                        return String::new();
-                    };
-                    let conn = st.vpn_running
-                        && st.network_protected
-                        && VpnLifecycle::from_status(&st.vpn_lifecycle) == VpnLifecycle::Connected;
-                    if ch.get() {
-                        if conn {
-                            "已连接".to_owned()
-                        } else if st.vpn_running {
-                            "处理中".to_owned()
-                        } else {
-                            "未连接".to_owned()
-                        }
-                    } else if conn {
-                        "Connected".to_owned()
-                    } else if st.vpn_running {
-                        "Updating".to_owned()
-                    } else {
-                        "Disconnected".to_owned()
-                    }
-                },
-                move || {
-                    c3.state().is_some_and(|st| {
-                        st.vpn_running
+                    c2.with_status(|st| {
+                        let Some(st) = st else {
+                            return String::new();
+                        };
+                        let conn = st.vpn_running
                             && st.network_protected
                             && VpnLifecycle::from_status(&st.vpn_lifecycle)
-                                == VpnLifecycle::Connected
+                                == VpnLifecycle::Connected;
+                        if ch.get() {
+                            if conn {
+                                "已连接".to_owned()
+                            } else if st.vpn_running {
+                                "处理中".to_owned()
+                            } else {
+                                "未连接".to_owned()
+                            }
+                        } else if conn {
+                            "Connected".to_owned()
+                        } else if st.vpn_running {
+                            "Updating".to_owned()
+                        } else {
+                            "Disconnected".to_owned()
+                        }
+                    })
+                },
+                move || {
+                    c3.with_status(|st| {
+                        st.is_some_and(|st| {
+                            st.vpn_running
+                                && st.network_protected
+                                && VpnLifecycle::from_status(&st.vpn_lifecycle)
+                                    == VpnLifecycle::Connected
+                        })
                     })
                 },
                 sw,
@@ -605,6 +613,27 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
             )
         },
     );
+
+    let header_has_retry = computed({
+        let c = client.clone();
+        move || {
+            let p = current_route.get().name;
+            let doms = page_domains(p);
+            !doms.is_empty() && c.domains().has(doms) && !c.domains().error_domains(doms).is_empty()
+        }
+    });
+    let has_connections = computed({
+        let c = client.clone();
+        move || c.with_connections(|d| d.is_some_and(|x| !x.connections.is_empty()))
+    });
+    let has_requests = computed({
+        let c = client.clone();
+        move || c.with_requests(|d| d.is_some_and(|x| !x.request_history.is_empty()))
+    });
+    let has_logs = computed({
+        let c = client.clone();
+        move || c.with_logs(|d| d.is_some_and(|x| !x.logs.is_empty()))
+    });
 
     // Header chrome + trailing toolbar actions.
     let header_el = dynamic({
@@ -618,9 +647,26 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
             let p = current_route.get().name;
             let depth = ws_h.depth();
             let can_back = depth > 1 || (!wide && parent_page(p).is_some());
-            let back_title = parent_page(p)
-                .map(|pp| u.tr(pp.title_pair().0, pp.title_pair().1))
-                .unwrap_or_default();
+            let back_title = if depth > 1 {
+                ws_h.previous_route()
+                    .map(|prev| {
+                        if prev.name == Page::ProxyGroup && !prev.query.is_empty() {
+                            if prev.query.eq_ignore_ascii_case("GLOBAL") {
+                                u.tr("全局节点", "Global nodes")
+                            } else {
+                                prev.query
+                            }
+                        } else {
+                            let (zh_p, en_p) = prev.name.title_pair();
+                            u.tr(zh_p, en_p)
+                        }
+                    })
+                    .unwrap_or_default()
+            } else {
+                parent_page(p)
+                    .map(|pp| u.tr(pp.title_pair().0, pp.title_pair().1))
+                    .unwrap_or_default()
+            };
 
             let mut left_items: Vec<AnyElement> = Vec::new();
             if can_back {
@@ -681,7 +727,27 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 u.tr(zh_t, en_t)
             };
 
-            let trailing = build_header_trailing(&u, p, wide, proxy_delay_loading, &res_seq);
+            let u_tr = u.clone();
+            let res_seq_tr = res_seq.clone();
+            let trailing_el = dynamic(move || {
+                let trailing = build_header_trailing(
+                    &u_tr,
+                    p,
+                    wide,
+                    proxy_delay_loading,
+                    &res_seq_tr,
+                    header_has_retry,
+                    has_connections,
+                    has_requests,
+                    has_logs,
+                );
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_shrink_0()
+                    .children(trailing)
+            });
 
             let bar = view()
                 .w_full()
@@ -705,14 +771,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Palette::TEXT),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .flex_shrink_0()
-                        .children(trailing),
-                );
+                .child(trailing_el);
 
             if is_desktop() {
                 title_bar().child(bar).into_element()
@@ -817,11 +876,21 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                     ));
                 } else {
                     let c_ret = ui_b.client.clone();
-                    center_box = center_box
+                    let mut err_card = view()
+                        .w_full()
+                        .max_w(px(420.0))
+                        .p(px(spacing::LG))
+                        .gap(px(spacing::MD))
+                        .rounded(px(radius_card()))
+                        .border_curve(BorderCurve::Continuous)
+                        .bg(Palette::PANEL)
+                        .border_1()
+                        .border_color(Palette::BORDER)
                         .child(page_error(Some("critical-error"), err, true))
-                        .child(action_button(ActionProps {
+                        .child(action_row(vec![action_button(ActionProps {
                             id: None,
                             label: ui_b.tr("重试", "Retry"),
+                            icon: Some(IconName::RefreshCw),
                             kind: ActionKind::Secondary,
                             on_press: Rc::new(move || {
                                 c_ret
@@ -829,7 +898,9 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                     .retry_domains(&[DomainName::Config, DomainName::Status]);
                             }),
                             ..Default::default()
-                        }));
+                        })]));
+                    err_card = apply_finish(err_card, FinishKind::Card);
+                    center_box = center_box.p(px(spacing::LG)).child(err_card);
                 }
                 return center_box.into_element();
             }
@@ -884,16 +955,22 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 },
             );
 
-            // Retain each visited workspace stack without unmounting sibling workspace state.
-            let ws_views = each(ws_b.entries, |s| s.key.clone(), {
-                let ui_ws = ui_b.clone();
-                let ws_inner = ws_b.clone();
-                move |stack_sig, _| {
-                    let stack = stack_sig.get_untracked();
+            // Mount only the active workspace stack so background tabs keep zero
+            // ArkUI subtrees, reactive effects, virtual lists, or plot views alive.
+            // Route history for each visited workspace remains persisted in `ws_b.stacks`.
+            let ui_ws = ui_b.clone();
+            let ws_inner = ws_b.clone();
+            let ws_views = dynamic(move || {
+                let active_key = ws_inner.active.get();
+                untracked(|| {
+                    let stack = ws_inner
+                        .stacks
+                        .borrow()
+                        .get(&active_key)
+                        .cloned()
+                        .unwrap_or_else(|| ws_inner.current_stack());
                     let key_s = stack.key.clone();
-                    let key_outer = key_s.clone();
                     let ui_w = ui_ws.clone();
-                    let ws_active_check = ws_inner.clone();
                     let ws_pop_check = ws_inner.clone();
                     let ws_back_check = ws_inner.clone();
                     let routes_sig = stack.routes;
@@ -932,7 +1009,6 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                     render_page(r_clone.name)
                                 }));
 
-                            let ui_title = ui_w.clone();
                             let ui_back = ui_w.clone();
                             let ws_pop = ws_pop_check.clone();
                             let key_pop = key_s.clone();
@@ -940,11 +1016,6 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                             let key_back = key_s.clone();
                             nav_page()
                                 .key(format!("{}:{}", r.name.as_str(), r.query))
-                                .title(move || {
-                                    SharedString::from(
-                                        ui_title.tr(r_name.title_pair().0, r_name.title_pair().1),
-                                    )
-                                })
                                 .header_visible(false)
                                 .pop_on_back(move || {
                                     let can_back = idx_sig.get() > 0
@@ -972,19 +1043,12 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                         },
                     );
 
-                    view()
+                    nav_stack()
                         .flex_1()
                         .min_h_0()
-                        .style_when(
-                            {
-                                let ws_act = ws_active_check;
-                                let k = key_outer.clone();
-                                move || ws_act.active.get() != k
-                            },
-                            |s| s.hidden(),
-                        )
-                        .child(nav_stack().flex_1().min_h_0().child(screen_list))
-                }
+                        .child(screen_list)
+                        .into_element()
+                })
             });
 
             view()
@@ -1137,14 +1201,32 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
         .into_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_header_trailing(
     u: &AppContext,
     p: Page,
     wide: bool,
     proxy_delay_loading: Signal<bool>,
     res_seq: &Rc<Cell<u64>>,
+    header_has_retry: Memo<bool>,
+    has_connections: Memo<bool>,
+    has_requests: Memo<bool>,
+    has_logs: Memo<bool>,
 ) -> Vec<AnyElement> {
     let mut items = Vec::new();
+    let doms = page_domains(p);
+    if !doms.is_empty() && header_has_retry.get() {
+        let c_ret = u.client.clone();
+        items.push(action_button(ActionProps {
+            id: Some("header-domain-retry".to_owned()),
+            label: u.tr("重试", "Retry"),
+            icon: Some(IconName::RefreshCw),
+            kind: ActionKind::Secondary,
+            small: true,
+            on_press: Rc::new(move || c_ret.domains().retry_domains(doms)),
+            ..Default::default()
+        }));
+    }
     match p {
         Page::Dashboard if wide => {
             let c = u.client.clone();
@@ -1154,7 +1236,10 @@ fn build_header_trailing(
                 icon: Some(IconName::RefreshCw),
                 kind: ActionKind::Secondary,
                 small: true,
-                disabled: u.client.state().is_none(),
+                disabled: !u
+                    .client
+                    .domains()
+                    .has(&[DomainName::Config, DomainName::Status]),
                 on_press: Rc::new(move || c.domains().retry_domains(page_domains(Page::Dashboard))),
                 ..Default::default()
             }));
@@ -1264,24 +1349,46 @@ fn build_header_trailing(
                 loading: busy,
                 disabled: dis,
                 on_press: Rc::new(move || {
-                    if proxy_delay_loading.get()
+                    if proxy_delay_loading.get_untracked()
                         || !u_p.client.domains().fresh_domains(&[DomainName::Proxies])
                     {
                         return;
                     }
-                    let Some(st) = u_p.client.state() else {
-                        return;
-                    };
-                    proxy_delay_loading.set(true);
-                    let u_run = u_p.clone();
                     let cur_p = u_p.page();
                     let q = u_p.query();
-                    let groups: Vec<String> = st
-                        .proxy_groups
-                        .into_iter()
-                        .filter(|g| cur_p != Page::ProxyGroup || g.name == q)
-                        .map(|g| g.name)
-                        .collect();
+                    let groups: Vec<String> = if cur_p == Page::ProxyGroup && !q.is_empty() {
+                        u_p.client.with_proxies_group_untracked(&q, |pg| {
+                            pg.map(|d| {
+                                d.proxy_groups
+                                    .iter()
+                                    .filter(|g| g.name == q)
+                                    .map(|g| g.name.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| {
+                                u_p.client.with_proxies_untracked(|all| {
+                                    all.map(|d| {
+                                        d.proxy_groups
+                                            .iter()
+                                            .filter(|g| g.name == q)
+                                            .map(|g| g.name.clone())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default()
+                                })
+                            })
+                        })
+                    } else {
+                        u_p.client.with_proxies_untracked(|all| {
+                            all.map(|d| d.proxy_groups.iter().map(|g| g.name.clone()).collect())
+                                .unwrap_or_default()
+                        })
+                    };
+                    if groups.is_empty() {
+                        return;
+                    }
+                    proxy_delay_loading.set(true);
+                    let u_run = u_p.clone();
                     let c_spawn = u_run.client.clone();
                     c_spawn.spawn_task(async move {
                         for group in groups {
@@ -1303,17 +1410,11 @@ fn build_header_trailing(
         }
         Page::Requests | Page::Connections => {
             let history = p == Page::Requests;
-            let count = u
-                .client
-                .state()
-                .map(|s| {
-                    if history {
-                        s.request_history.len()
-                    } else {
-                        s.connections.len()
-                    }
-                })
-                .unwrap_or(0);
+            let has_items = if history {
+                has_requests.get()
+            } else {
+                has_connections.get()
+            };
             let dom = if history {
                 DomainName::Requests
             } else {
@@ -1323,7 +1424,7 @@ fn build_header_trailing(
                 .client
                 .domains()
                 .ready_for_command(&[DomainName::Config, dom]);
-            let dis = count == 0 || !ready || u.client.pending() > 0;
+            let dis = !has_items || !ready || u.client.pending() > 0;
             let u_c = u.clone();
             items.push(action_button(ActionProps {
                 id: Some("activity-clear-all".to_owned()),
@@ -1342,18 +1443,26 @@ fn build_header_trailing(
                 }),
                 disabled: dis,
                 on_press: Rc::new(move || {
-                    let Some(st) = u_c.client.state() else {
+                    let Some(session) = u_c
+                        .client
+                        .with_status_untracked(|s| s.map(|x| x.vpn_session_id.clone()))
+                    else {
                         return;
                     };
                     let ids: Vec<String> = if history {
-                        st.request_history.iter().map(|r| r.id.clone()).collect()
+                        u_c.client.with_requests_untracked(|r| {
+                            r.map(|d| d.request_history.iter().map(|c| c.id.clone()).collect())
+                                .unwrap_or_default()
+                        })
                     } else {
-                        st.connections.iter().map(|r| r.id.clone()).collect()
+                        u_c.client.with_connections_untracked(|c| {
+                            c.map(|d| d.connections.iter().map(|x| x.id.clone()).collect())
+                                .unwrap_or_default()
+                        })
                     };
-                    let session = st.vpn_session_id;
                     let desc = if history {
-                        u_c.tr("清空当前已显示的请求记录。", "Clear visible request records.")
-                    } else if u_c.chinese.get() {
+                        u_c.tr("清空全部请求历史记录。", "Clear all request history records.")
+                    } else if u_c.chinese.get_untracked() {
                         format!(
                             "断开这 {} 个活动连接，确认之后新建的连接不受影响。",
                             ids.len()
@@ -1383,12 +1492,22 @@ fn build_header_trailing(
                             destructive: true,
                         },
                         move || {
-                            let Some(now) = u_run.client.state() else {
+                            let Some(now_session) = u_run
+                                .client
+                                .with_status_untracked(|s| s.map(|x| x.vpn_session_id.clone()))
+                            else {
                                 return;
                             };
                             let same_reqs = !history
-                                || now.request_history.iter().map(|r| r.id.as_str()).eq(ids.iter().map(String::as_str));
-                            if session != now.vpn_session_id || !same_reqs {
+                                || u_run.client.with_requests_untracked(|r| {
+                                    r.is_some_and(|d| {
+                                        d.request_history
+                                            .iter()
+                                            .map(|c| c.id.as_str())
+                                            .eq(ids.iter().map(String::as_str))
+                                    })
+                                });
+                            if session != now_session || !same_reqs {
                                 u_run.client.push_warning(u_run.tr(
                                     "记录或会话已变化，请重新确认范围。",
                                     "Records or session changed. Review the scope again.",
@@ -1397,7 +1516,7 @@ fn build_header_trailing(
                             }
                             let u_cmd = u_run.clone();
                             let c_spawn = u_run.client.clone();
-                    c_spawn.spawn_task(async move {
+                            c_spawn.spawn_task(async move {
                                 let _ = u_cmd
                                     .client
                                     .run(
@@ -1448,7 +1567,7 @@ fn build_header_trailing(
                 }),
                 ..Default::default()
             }));
-            let log_count = u.client.state().map(|s| s.logs.len()).unwrap_or(0);
+            let has_log_items = has_logs.get();
             let ready = u.client.domains().fresh_domains(&[DomainName::Logs]);
             let u_l = u.clone();
             items.push(action_button(ActionProps {
@@ -1458,14 +1577,18 @@ fn build_header_trailing(
                 kind: ActionKind::Secondary,
                 small: true,
                 loading: u.client.is_pending("logs.clear"),
-                disabled: !ready || u.client.is_pending("logs.clear") || log_count == 0,
+                disabled: !ready || u.client.is_pending("logs.clear") || !has_log_items,
                 on_press: Rc::new(move || {
-                    let Some(st) = u_l.client.state() else {
+                    let Some(session) = u_l
+                        .client
+                        .with_status_untracked(|s| s.map(|x| x.vpn_session_id.clone()))
+                    else {
                         return;
                     };
-                    let prev_logs = st.logs.clone();
-                    let session = st.vpn_session_id;
-                    let desc = if u_l.chinese.get() {
+                    let prev_logs = u_l
+                        .client
+                        .with_logs_untracked(|l| l.map(|d| d.logs.clone()).unwrap_or_default());
+                    let desc = if u_l.chinese.get_untracked() {
                         format!(
                             "清空确认时的全部 {} 条内存日志，不受筛选影响；保留归档，继续记录状态不变。",
                             prev_logs.len()
@@ -1487,10 +1610,16 @@ fn build_header_trailing(
                             destructive: true,
                         },
                         move || {
-                            let Some(now) = u_run.client.state() else {
+                            let Some(now_session) = u_run
+                                .client
+                                .with_status_untracked(|s| s.map(|x| x.vpn_session_id.clone()))
+                            else {
                                 return;
                             };
-                            if session != now.vpn_session_id || prev_logs != now.logs {
+                            let same_logs = u_run
+                                .client
+                                .with_logs_untracked(|l| l.is_some_and(|d| d.logs == prev_logs));
+                            if session != now_session || !same_logs {
                                 u_run.client.push_warning(u_run.tr(
                                     "日志或会话已变化，请重新确认。",
                                     "Logs or session changed. Review again.",
@@ -1499,7 +1628,7 @@ fn build_header_trailing(
                             }
                             let u_cmd = u_run.clone();
                             let c_spawn = u_run.client.clone();
-                    c_spawn.spawn_task(async move {
+                            c_spawn.spawn_task(async move {
                                 let _ = u_cmd.client.run("logs.clear", json!({})).await;
                             });
                         },
@@ -1667,54 +1796,33 @@ fn page_data_wrapper(
             ));
         } else if !err.is_empty() {
             let c_ret = ui_view.client.clone();
-            center = center
+            let mut err_card = view()
+                .w_full()
+                .max_w(px(420.0))
+                .p(px(spacing::LG))
+                .gap(px(spacing::MD))
+                .rounded(px(radius_card()))
+                .border_curve(BorderCurve::Continuous)
+                .bg(Palette::PANEL)
+                .border_1()
+                .border_color(Palette::BORDER)
                 .child(page_error(None, err, true))
-                .child(action_button(ActionProps {
+                .child(action_row(vec![action_button(ActionProps {
                     id: Some("page-data-retry".to_owned()),
                     label: ui_view.tr("重试", "Retry"),
+                    icon: Some(IconName::RefreshCw),
                     kind: ActionKind::Secondary,
                     on_press: Rc::new(move || c_ret.domains().retry_domains(doms)),
                     ..Default::default()
-                }));
+                })]));
+            err_card = apply_finish(err_card, FinishKind::Card);
+            center = center.p(px(spacing::LG)).child(err_card);
         }
         center.into_element()
     })
     .into_element();
-    let ui_err = ui.clone();
-    let owner_r3 = route.clone();
-    let trailing_err = when(
-        move || {
-            ready.get()
-                && ui_err.route() == owner_r3
-                && !ui_err.client.domains().error_domains(doms).is_empty()
-        },
-        {
-            let u_e = ui.clone();
-            move || {
-                let err = u_e.client.domains().error_domains(doms);
-                let c_ret = u_e.client.clone();
-                view()
-                    .p(px(12.0))
-                    .gap(px(8.0))
-                    .child(page_error(None, err, true))
-                    .child(action_button(ActionProps {
-                        id: Some("page-data-retry".to_owned()),
-                        label: u_e.tr("重新读取", "Reload data"),
-                        kind: ActionKind::Secondary,
-                        small: true,
-                        on_press: Rc::new(move || c_ret.domains().retry_domains(doms)),
-                        ..Default::default()
-                    }))
-            }
-        },
-    );
 
-    view()
-        .flex_1()
-        .min_h_0()
-        .child(content)
-        .child(trailing_err)
-        .into_element()
+    view().flex_1().min_h_0().child(content).into_element()
 }
 
 fn render_page(page: Page) -> AnyElement {

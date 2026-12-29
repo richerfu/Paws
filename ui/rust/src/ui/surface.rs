@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 
@@ -30,6 +32,7 @@ pub enum FinishKind {
     Chip,
     Menu,
     Floating,
+    Toast,
     Overlay,
 }
 
@@ -139,6 +142,14 @@ pub fn finish_shadows(kind: FinishKind, is_dark: bool) -> Vec<BoxShadow> {
         (FinishKind::Floating, false) => vec![
             sh(0.0, 8.0, 20.0, -6.0, 0x000000, 0.14, false),
             sh(0.0, 2.0, 4.0, 0.0, 0x000000, 0.08, false),
+        ],
+        (FinishKind::Toast, true) => vec![
+            sh(0.0, 2.0, 6.0, 0.0, 0x000000, 0.28, false),
+            sh(0.0, 8.0, 20.0, -4.0, 0x000000, 0.42, false),
+        ],
+        (FinishKind::Toast, false) => vec![
+            sh(0.0, 2.0, 6.0, 0.0, 0x101319, 0.06, false),
+            sh(0.0, 8.0, 22.0, -4.0, 0x101319, 0.10, false),
         ],
         (FinishKind::Overlay, true) => vec![
             sh(0.0, 1.0, 0.0, 0.0, 0x000000, 0.4, false),
@@ -254,6 +265,48 @@ pub fn section_header(
         .into_element()
 }
 
+pub fn section_header_reactive(
+    title: impl Into<String>,
+    caption: impl Fn() -> String + 'static,
+    trailing: Option<AnyElement>,
+) -> AnyElement {
+    let title_str = title.into();
+    let cap_memo = computed(caption);
+    let caption_el = when(
+        move || !cap_memo.with(String::is_empty),
+        move || {
+            text(move || cap_memo.get())
+                .text_size(px(font_note()))
+                .line_height(px(if pointer() { 18.0 } else { 19.0 }))
+                .tabular_nums()
+                .text_color(Palette::MUTED)
+        },
+    );
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(spacing::SM))
+        .px(px(spacing::XXS))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .gap(px(spacing::XXS))
+                .child(
+                    text(title_str)
+                        .role(AccessibilityRole::Header)
+                        .text_size(px(font_section()))
+                        .line_height(px(20.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Palette::TEXT),
+                )
+                .child(caption_el),
+        )
+        .children(trailing)
+        .into_element()
+}
+
 pub fn icon_tile(name: IconName, selected: bool, tint: Option<AdaptiveColor>) -> AnyElement {
     let sz = if pointer() { 28.0 } else { 32.0 };
     let icon_sz = if pointer() { 15.0 } else { 17.0 };
@@ -273,6 +326,59 @@ pub fn icon_tile(name: IconName, selected: bool, tint: Option<AdaptiveColor>) ->
         .child(icon(name, icon_sz, col));
     box_el = apply_finish(box_el, FinishKind::Raised);
     box_el.into_element()
+}
+
+pub fn soft_icon_badge(name: IconName, bg: AdaptiveColor, fg: AdaptiveColor) -> AnyElement {
+    let sz = if pointer() { 28.0 } else { 32.0 };
+    let icon_sz = if pointer() { 15.0 } else { 16.5 };
+    let r = if pointer() { 7.5 } else { 8.5 };
+    view()
+        .w(px(sz))
+        .h(px(sz))
+        .flex_shrink_0()
+        .rounded(px(r))
+        .border_curve(BorderCurve::Continuous)
+        .bg(bg)
+        .items_center()
+        .justify_center()
+        .child(icon(name, icon_sz, fg))
+        .into_element()
+}
+
+pub fn grouped_inset_surface(
+    test_id: Option<&str>,
+    rows: Vec<AnyElement>,
+    divider_inset: f32,
+) -> AnyElement {
+    let count = rows.len();
+    let mut children = Vec::with_capacity(count * 2);
+    for (idx, row) in rows.into_iter().enumerate() {
+        children.push(row);
+        if idx + 1 < count {
+            children.push(
+                view()
+                    .w_full()
+                    .pl(px(divider_inset))
+                    .child(separator())
+                    .into_element(),
+            );
+        }
+    }
+    let mut el = view()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(radius_card()))
+        .border_curve(BorderCurve::Continuous)
+        .bg(Palette::PANEL)
+        .border_1()
+        .border_color(AdaptiveColor::new(rgba(0x10131912), rgba(0xffffff16)))
+        .children(children);
+    el = apply_finish(el, FinishKind::Card);
+    if let Some(id) = test_id {
+        el = el.test_id(id);
+    }
+    el.into_element()
 }
 
 pub fn list_surface(test_id: Option<&str>, children: Vec<AnyElement>) -> AnyElement {
@@ -512,6 +618,118 @@ pub fn speed_grid(down: SpeedCell, up: SpeedCell) -> AnyElement {
             .child(rate_row)
             .child(
                 text(cell.total)
+                    .number_of_lines(1)
+                    .text_size(px(font_xs()))
+                    .line_height(px(16.0))
+                    .tabular_nums()
+                    .text_color(Palette::MUTED),
+            )
+            .into_element()
+    };
+
+    let mut box_el = view()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(radius_card()))
+        .border_curve(BorderCurve::Continuous)
+        .bg(Palette::PANEL)
+        .border_1()
+        .border_color(Palette::BORDER);
+    box_el = if stacked {
+        box_el.flex_col()
+    } else {
+        box_el.flex_row()
+    };
+    box_el = apply_finish(box_el, FinishKind::Card);
+    box_el
+        .child(make_cell(down, true))
+        .child(make_cell(up, false))
+        .into_element()
+}
+
+pub struct ReactiveSpeedCell {
+    pub label: String,
+    pub rate: Rc<dyn Fn() -> String>,
+    pub total: Rc<dyn Fn() -> String>,
+    pub upload: bool,
+}
+
+pub fn speed_grid_reactive(
+    down: ReactiveSpeedCell,
+    up: ReactiveSpeedCell,
+    stacked: bool,
+) -> AnyElement {
+    let make_cell = |cell: ReactiveSpeedCell, has_divider: bool| -> AnyElement {
+        let rate_fn = cell.rate;
+        let parts = computed(move || {
+            let v = rate_fn();
+            let (num, unit) = split_rate(&v);
+            (num, unit.map(|u| u.trim().to_owned()).unwrap_or_default())
+        });
+        let total_fn = cell.total;
+        let arrow = if cell.upload {
+            IconName::ArrowUp
+        } else {
+            IconName::ArrowDown
+        };
+        let col = if cell.upload {
+            Palette::CHART_UPLOAD
+        } else {
+            Palette::CHART_DOWNLOAD
+        };
+        let rate_row = view()
+            .flex_row()
+            .items_baseline()
+            .gap(px(4.0))
+            .child(
+                text(move || parts.with(|p| p.0.clone()))
+                    .number_of_lines(1)
+                    .text_size(px(if pointer() { 20.0 } else { 22.0 }))
+                    .line_height(px(if pointer() { 26.0 } else { 28.0 }))
+                    .font_weight(FontWeight::BOLD)
+                    .tabular_nums()
+                    .text_color(Palette::TEXT),
+            )
+            .child(
+                text(move || parts.with(|p| p.1.clone()))
+                    .text_size(px(font_xs()))
+                    .line_height(px(16.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .tabular_nums()
+                    .text_color(Palette::MUTED),
+            );
+        let mut cell_view = view()
+            .flex_1()
+            .min_w_0()
+            .px(px(spacing::LG))
+            .py(px(spacing::MD))
+            .gap(px(spacing::XXS));
+        if has_divider {
+            cell_view = if stacked {
+                cell_view.border_b_1().border_color(Palette::LINE)
+            } else {
+                cell_view.border_r_1().border_color(Palette::LINE)
+            };
+        }
+        cell_view
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(spacing::XS))
+                    .child(icon(arrow, 14.0, col))
+                    .child(
+                        text(cell.label)
+                            .text_size(px(font_xs()))
+                            .line_height(px(16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Palette::MUTED),
+                    ),
+            )
+            .child(rate_row)
+            .child(
+                text(move || total_fn())
                     .number_of_lines(1)
                     .text_size(px(font_xs()))
                     .line_height(px(16.0))

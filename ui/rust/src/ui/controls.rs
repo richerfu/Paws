@@ -1542,9 +1542,18 @@ pub fn object_menu(
     commands: Vec<ObjectCommand>,
     small_trigger: bool,
 ) -> AnyElement {
+    object_menu_controlled(id, title, commands, small_trigger, signal(false))
+}
+
+pub fn object_menu_controlled(
+    id: Option<&str>,
+    title: impl Into<String>,
+    commands: Vec<ObjectCommand>,
+    small_trigger: bool,
+    open: Signal<bool>,
+) -> AnyElement {
     let title_str = title.into();
-    let open = signal(false);
-    let _ov = OverlayGuard::bind(move || open.get());
+    let ov = OverlayGuard::bind(move || open.get());
     let anchor = element_ref();
     let anchor_pop = anchor;
     let in_popover = use_wide_popover() || is_desktop();
@@ -1580,6 +1589,7 @@ pub fn object_menu(
                 let mut items = Vec::with_capacity(cmds.len());
                 for cmd in cmds.iter() {
                     let c = cmd.clone();
+                    let ov_press = ov.clone();
                     let fg = if c.danger {
                         Palette::DANGER
                     } else {
@@ -1600,6 +1610,7 @@ pub fn object_menu(
                         .focus_visible(focus_ring)
                         .on_press(move || {
                             open.set(false);
+                            ov_press.release_now();
                             (c.run)();
                         });
                     if !c.disabled {
@@ -1649,6 +1660,7 @@ pub fn object_menu(
                     .iter()
                     .map(|c| {
                         let c = c.clone();
+                        let ov_press = ov.clone();
                         sheet_action_item(
                             Some(&c.id),
                             c.label.clone(),
@@ -1658,6 +1670,7 @@ pub fn object_menu(
                             c.disabled,
                             move || {
                                 open.set(false);
+                                ov_press.release_now();
                                 (c.run)();
                             },
                         )

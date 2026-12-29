@@ -383,3 +383,380 @@ fn diagnostics_probe_and_about_links_open_urls() {
     app.wait_for("Paws stores configurations locally only.")
         .unwrap();
 }
+
+#[test]
+fn settings_tab_shows_live_trailing_descriptions_and_navigates() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-tools").unwrap();
+
+    for tid in [
+        "id:tool-settings",
+        "id:tool-appearance",
+        "id:tool-connections",
+        "id:tool-resources",
+        "id:tool-logs",
+        "id:tool-diagnostics",
+        "id:tool-backups",
+        "id:tool-converter",
+        "id:tool-about",
+    ] {
+        app.wait_for(tid).unwrap();
+    }
+
+    for summary in [
+        "自动 · MTU 1500",
+        "跟随系统 · 简体中文",
+        "活动连接与请求",
+        "分流规则与资源",
+        "运行日志与归档",
+        "连通检测与恢复",
+        "本地与 WebDAV",
+        "订阅格式与规则",
+        "v2.0.0",
+    ] {
+        app.wait_for(summary).unwrap();
+    }
+}
+
+#[test]
+fn traffic_tab_renders_plot_hero_and_diagnostic_entries() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-traffic").unwrap();
+
+    app.wait_for("id:traffic-chart").unwrap();
+    app.wait_for("已连接").unwrap();
+    app.wait_for("Mihomo").unwrap();
+    app.wait_for("本次累计 5.0 KB").unwrap();
+
+    app.wait_for("id:traffic-connections").unwrap();
+    app.wait_for("id:traffic-requests").unwrap();
+    app.wait_for("id:traffic-dns").unwrap();
+    app.wait_for("1 个活跃").unwrap();
+    app.wait_for("历史记录").unwrap();
+    app.wait_for("命中 30/42").unwrap();
+
+    // Navigate to request history directly from Traffic tab
+    app.press("id:traffic-requests").unwrap();
+    app.wait_for("id:activity-search").unwrap();
+    app.wait_for("api.example.com").unwrap();
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    // Navigate to DNS diagnostics
+    app.press("id:traffic-dns").unwrap();
+    app.wait_for("DNS 劫持").unwrap();
+}
+
+#[test]
+fn scoped_form_error_never_leaks_across_dialogs_or_pages() {
+    let host = MockHost::new();
+    host.set_failing_command("profiles.importUrl", Some("Simulated short import error"));
+    host.set_failing_command(
+        "rules.lookup",
+        Some("Line 1\nLine 2\nLine 3\nLine 4 detailed rule lookup failure"),
+    );
+
+    let mut app = start_desktop(&host, "zh-CN");
+    app.wait_for("id:desktop-sidebar").unwrap();
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:add-profile").unwrap();
+
+    // Trigger scoped import error inside Add Subscription dialog
+    app.press("id:add-profile").unwrap();
+    app.wait_for("id:profile-input").unwrap();
+    app.type_text("id:profile-input", "https://bad.example.com/sub")
+        .unwrap();
+    app.press("id:submit-import").unwrap();
+    app.wait_for("id:profile-import-error").unwrap();
+    app.wait_for("Simulated short import error").unwrap();
+
+    // Short error should not render a details modal trigger, and scoped error must not double-toast
+    assert!(
+        !app.screen()
+            .matches("id:profile-import-error-details")
+            .unwrap(),
+        "short inline error should omit the View details button"
+    );
+    assert!(
+        !app.screen().matches("id:sonner-viewport").unwrap(),
+        "scoped form error must not emit a duplicate global toast"
+    );
+
+    // Editing input clears the scoped form error immediately
+    app.type_text("id:profile-input", "2").unwrap();
+    app.wait(Duration::from_millis(40)).unwrap();
+    assert!(
+        !app.screen().matches("id:profile-import-error").unwrap(),
+        "editing form field should clear scoped import error"
+    );
+
+    // Trigger it again, dismiss dialog, and verify it does NOT leak into Resources -> Rule Lookup
+    app.press("id:submit-import").unwrap();
+    app.wait_for("id:profile-import-error").unwrap();
+    app.on_dialog(|_req| DialogAnswer::Press("放弃修改".to_owned()));
+    app.press("取消").unwrap();
+    app.wait(Duration::from_millis(60)).unwrap();
+
+    app.press("id:desktop-nav-resources").unwrap();
+    app.wait_for("id:lookup-rule").unwrap();
+    app.wait_until("lookup-rule enabled", Duration::from_secs(2), |s| {
+        s.enabled("id:lookup-rule").unwrap_or(false)
+    })
+    .unwrap();
+    app.press("id:lookup-rule").unwrap();
+    app.wait_for("id:rule-lookup-query").unwrap();
+    assert!(
+        !app.screen().matches("id:rule-lookup-error").unwrap(),
+        "error from import dialog must never leak into rule lookup dialog"
+    );
+
+    // Multiline lookup failure shows inline error WITH details modal button
+    app.type_text("id:rule-lookup-query", "example.com")
+        .unwrap();
+    app.press("查询").unwrap();
+    app.wait_for("id:rule-lookup-error").unwrap();
+    app.wait_for("id:rule-lookup-error-details").unwrap();
+    app.press("id:rule-lookup-error-details").unwrap();
+    app.wait_for("id:rule-lookup-error-list").unwrap();
+    app.press("id:rule-lookup-error-close").unwrap();
+}
+
+#[test]
+fn background_refresh_failure_uses_toast_without_trailing_error_dump() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:profiles-list").unwrap();
+    app.wait_for("Alpha Sub").unwrap();
+
+    // Simulate background refresh failure on already-loaded Profiles domain
+    host.set_failing_query("profiles", true);
+    host.push_domain_changed("profiles");
+
+    // Toast capsule AND compact header retry button appear while cached page stays intact
+    app.wait_for("id:sonner-viewport").unwrap();
+    app.wait_for("Simulated query failure for profiles")
+        .unwrap();
+    app.wait_for("id:header-domain-retry").unwrap();
+    assert!(
+        app.screen().matches("id:profiles-list").unwrap(),
+        "cached page content must remain intact during background refresh failure"
+    );
+    assert_eq!(
+        app.screen().count("id:page-data-retry").unwrap(),
+        0,
+        "page_data_wrapper must not inject trailing_err below loaded pages"
+    );
+
+    // Mobile toast omits permanent × button and dismisses when tapped
+    assert!(
+        !app.screen().matches("id:dismiss-toast-1").unwrap(),
+        "mobile toast capsule should omit bulky permanent × button"
+    );
+    app.press("id:toast-1").unwrap();
+    app.wait(Duration::from_millis(320)).unwrap();
+    assert!(
+        !app.screen().matches("id:toast-1").unwrap(),
+        "tapping mobile toast capsule should dismiss it"
+    );
+
+    // Tapping id:header-domain-retry recovers once the failing query succeeds again
+    host.set_failing_query("profiles", false);
+    app.press("id:header-domain-retry").unwrap();
+    app.wait_until(
+        "header retry clears on recovery",
+        Duration::from_secs(2),
+        |s| !s.matches("id:header-domain-retry").unwrap_or(true),
+    )
+    .unwrap();
+    app.wait_for("Alpha Sub").unwrap();
+}
+
+#[test]
+fn phone_route_revisit_preserves_view_state_and_shows_actual_back_title() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-traffic").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    // 1st visit: Traffic -> Requests (back button must say "流量", not "设置")
+    app.press("id:traffic-requests").unwrap();
+    app.wait_for("id:activity-search").unwrap();
+    app.wait_for("api.example.com").unwrap();
+    app.wait_for("id:nav-back").unwrap();
+    assert!(
+        app.screen().matches("流量").unwrap() && !app.screen().matches("设置").unwrap(),
+        "back button from Traffic -> Requests should show previous route title 流量, got: {:?}",
+        app.screen().texts()
+    );
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    // 2nd visit: Traffic -> Requests must NOT panic on disposed view_state Signals
+    app.press("id:traffic-requests").unwrap();
+    app.wait_for("id:activity-search").unwrap();
+    app.wait_for("api.example.com").unwrap();
+    assert!(
+        app.screen().matches("流量").unwrap() && !app.screen().matches("设置").unwrap(),
+        "back button on 2nd visit should still show 流量"
+    );
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    // 1st & 2nd visit: Traffic -> Connections
+    app.press("id:traffic-connections").unwrap();
+    app.wait_for("id:activity-search").unwrap();
+    assert!(
+        app.screen().matches("流量").unwrap() && !app.screen().matches("设置").unwrap(),
+        "back button from Traffic -> Connections should show 流量"
+    );
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    app.press("id:traffic-connections").unwrap();
+    app.wait_for("id:activity-search").unwrap();
+    assert!(
+        app.screen().matches("流量").unwrap() && !app.screen().matches("设置").unwrap(),
+        "back button on 2nd Connections visit should show 流量"
+    );
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:traffic-chart").unwrap();
+
+    // 1st & 2nd visit: Dashboard -> All Proxies
+    app.press("id:nav-dashboard").unwrap();
+    app.wait_for("id:all-proxies").unwrap();
+    app.press("id:all-proxies").unwrap();
+    app.wait_for("id:group-Proxy").unwrap();
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:all-proxies").unwrap();
+
+    app.press("id:all-proxies").unwrap();
+    app.wait_for("id:group-Proxy").unwrap();
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:all-proxies").unwrap();
+}
+
+#[test]
+fn canceling_import_file_produces_zero_error_toast() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-tools").unwrap();
+    app.wait_for("id:tool-backups").unwrap();
+
+    // Backups -> Choose a backup file (host returns Value::Null on picker cancel)
+    app.press("id:tool-backups").unwrap();
+    app.wait_for("选择备份文件…").unwrap();
+    app.press("选择备份文件…").unwrap();
+    app.wait(Duration::from_millis(120)).unwrap();
+    assert!(
+        !app.screen().matches("id:sonner-viewport").unwrap(),
+        "canceling backup file import must not show an error toast"
+    );
+
+    // Resources -> Import rules (host returns Value::Null on picker cancel)
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:tool-resources").unwrap();
+    app.press("id:tool-resources").unwrap();
+    app.wait_for("id:resources-list").unwrap();
+    app.wait_for("导入规则").unwrap();
+    app.press("导入规则").unwrap();
+    app.wait(Duration::from_millis(120)).unwrap();
+    assert!(
+        !app.screen().matches("id:sonner-viewport").unwrap(),
+        "canceling rule file import must not show an error toast"
+    );
+}
+
+#[test]
+fn resources_virtualized_list_keeps_search_mounted_and_filters_rules() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+
+    app.wait_for("id:desktop-sidebar").unwrap();
+    app.press("id:desktop-nav-resources").unwrap();
+    app.wait_for("id:resources-list").unwrap();
+    app.wait_for("id:resources-search").unwrap();
+    app.wait_for("DOMAIN-SUFFIX,example.com,Proxy").unwrap();
+
+    app.type_text("id:resources-search", "example").unwrap();
+    assert_eq!(
+        app.screen()
+            .input_field_text("id:resources-search")
+            .unwrap(),
+        Some("example")
+    );
+    app.wait_for("DOMAIN-SUFFIX,example.com,Proxy").unwrap();
+}
+
+#[test]
+fn settings_revisit_unregisters_leave_guard_without_panic() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+
+    app.wait_for("id:desktop-sidebar").unwrap();
+    // 1st visit to Settings (Network) -> switch to Overview (unmounts Settings & runs cleanup)
+    app.press("id:desktop-nav-settings").unwrap();
+    app.wait_for("id:vpn-mtu").unwrap();
+    app.press("id:nav-dashboard").unwrap();
+    app.wait_for("id:home-connection-action").unwrap();
+
+    // 2nd visit to Settings (Network) -> switch back to Overview must NOT panic on disposed guard
+    app.press("id:desktop-nav-settings").unwrap();
+    app.wait_for("id:vpn-mtu").unwrap();
+    app.press("id:nav-dashboard").unwrap();
+    app.wait_for("id:home-connection-action").unwrap();
+}
+
+#[test]
+fn phone_object_menu_navigates_and_mobile_connection_sheet_has_single_header() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+
+    app.wait_for("id:bottom-navigation").unwrap();
+
+    // Phone Subscriptions -> ⋯ (object_menu bottom sheet) -> Converter must release OverlayGuard synchronously
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:profiles-more").unwrap();
+    app.press("id:profiles-more").unwrap();
+    app.wait_for("id:open-converter").unwrap();
+    app.press("id:open-converter").unwrap();
+    app.wait_for("id:converter-build").unwrap();
+
+    // Pop Converter back to primary tabs, then Traffic -> Connections -> tap row
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:bottom-navigation").unwrap();
+    app.press("id:nav-traffic").unwrap();
+    app.wait_for("id:traffic-connections").unwrap();
+    app.press("id:traffic-connections").unwrap();
+    app.wait_for("id:activity-row-connection-conn-1").unwrap();
+    app.press("id:activity-row-connection-conn-1").unwrap();
+    app.wait_for("id:copy-for-conn-1").unwrap();
+    assert!(
+        !app.screen().matches("id:activity-detail-close").unwrap(),
+        "mobile connection detail bottom sheet must not duplicate header close button"
+    );
+    let subtitle_count = app
+        .screen()
+        .texts()
+        .iter()
+        .filter(|t| t.contains("TCP · ") && t.contains("建立于"))
+        .count();
+    assert_eq!(
+        subtitle_count,
+        1,
+        "mobile connection detail bottom sheet should render header subtitle once, texts={:?}",
+        app.screen().texts()
+    );
+}

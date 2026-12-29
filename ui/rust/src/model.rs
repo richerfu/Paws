@@ -1,7 +1,42 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
+
+/// `napi-ohos` converts any JavaScript integer `> u32::MAX` (e.g. Unix ms timestamps
+/// like `vpnConnectedAt` or subscription quotas `> 4 GiB`) into a float `serde_json::Number`.
+/// Recursively convert integral finite JS safe-integer floats back into integer `Number`s
+/// so `serde_json::from_value` into `u64`/`i64` fields succeeds on HarmonyOS.
+pub fn normalize_js_numbers(value: &mut Value) {
+    const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0; // (1u64 << 53) - 1
+    match value {
+        Value::Number(n) => {
+            if !n.is_i64()
+                && !n.is_u64()
+                && let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+            {
+                if (0.0..=MAX_SAFE_INT).contains(&f) {
+                    *n = Number::from(f as u64);
+                } else if (-MAX_SAFE_INT..0.0).contains(&f) {
+                    *n = Number::from(f as i64);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                normalize_js_numbers(item);
+            }
+        }
+        Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                normalize_js_numbers(v);
+            }
+        }
+        _ => {}
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

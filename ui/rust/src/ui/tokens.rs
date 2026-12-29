@@ -70,8 +70,20 @@ impl Palette {
         AdaptiveColor::new(rgba(0x138a5a1a), rgba(0x45d49a29))
     }
 
+    pub fn violet_fill() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x6e56c41a), rgba(0xb9a2ff29))
+    }
+
     pub fn scrim() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000073), rgba(0x00000099))
+    }
+}
+
+pub fn color_with_alpha(c: AdaptiveColor, alpha: f32) -> AdaptiveColor {
+    let a = alpha.clamp(0.0, 1.0);
+    AdaptiveColor {
+        light: Hsla { a, ..c.light },
+        dark: Hsla { a, ..c.dark },
     }
 }
 

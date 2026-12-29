@@ -111,17 +111,17 @@ class ManifestTests(unittest.TestCase):
         inputs.parent.mkdir(parents=True)
         harmonyos = {
             'name': 'nsh-platform-harmonyos',
-            'version': '0.8.0',
-            'source': 'registry+https://github.com/rust-lang/crates.io-index',
+            'version': '0.11.0',
+            'source': 'git+https://github.com/huacnlee/nsh-platform-harmonyos.git?rev=2990a71d01c0099fdd52ffb559c2dec0d861d55f#2990a71d01c0099fdd52ffb559c2dec0d861d55f',
             'manifestSha256': '9' * 64,
             'arktsSha256': '8' * 64,
             'arktsFileCount': 12,
         }
         inputs.write_text(json.dumps({
             'format': 'Paws-nsh-inputs-v2',
-            'hostModel': 'pure-rust-nsh-0.8',
+            'hostModel': 'pure-rust-nsh-0.11',
             'harmonyos': harmonyos,
-            'nshCore': {'name': 'nsh-core', 'version': '0.8.1', 'source': 'crates.io'},
+            'nshCore': {'name': 'nsh-core', 'version': '0.11.0', 'source': 'crates.io'},
             'pawsUi': {'name': 'paws-nsh', 'version': '2.0.0', 'worktreeSha256': 'f' * 64, 'fileCount': 38},
             'runnerManifestSha256': 'c' * 64,
             'runnerLockSha256': 'a' * 64,
@@ -133,8 +133,8 @@ class ManifestTests(unittest.TestCase):
             'harmonyos': harmonyos,
             'packages': [{
                 'name': '@nsh/harmonyos',
-                'version': '0.8.0',
-                'sourceRoot': '/registry/nsh-platform-harmonyos-0.8.0/arkts',
+                'version': '0.11.0',
+                'sourceRoot': '/registry/nsh-platform-harmonyos-0.11.0/arkts',
                 'stagedRoot': 'target/ohos/arkts-deps/nsh',
                 'sourceSha256': 'd' * 64,
                 'stagedSha256': 'd' * 64,
@@ -144,8 +144,8 @@ class ManifestTests(unittest.TestCase):
         with zipfile.ZipFile(self.hap, 'a') as archive:
             archive.writestr('libs/arm64-v8a/libnsh_platform_harmonyos.so', elf_fixture(stripped=True))
         manifest = build.attach_hap_provenance(self.make_manifest(), self.hap)
-        self.assertEqual(manifest['uiRuntime']['hostModel'], 'pure-rust-nsh-0.8')
-        self.assertEqual(manifest['uiRuntime']['harmonyos']['version'], '0.8.0')
+        self.assertEqual(manifest['uiRuntime']['hostModel'], 'pure-rust-nsh-0.11')
+        self.assertEqual(manifest['uiRuntime']['harmonyos']['version'], '0.11.0')
         self.assertEqual(manifest['uiRuntime']['pawsUi']['worktreeSha256'], 'f' * 64)
         self.assertEqual(manifest['uiRuntime']['arktsSources']['packages'][0]['name'], '@nsh/harmonyos')
 

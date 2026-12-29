@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::converter_draft::{ConverterDraft, ConverterDraftState};
 use crate::converter_options::{CLIENT_TYPES, REMOTE_CONFIGS};
-use crate::ui::context::{current_route_owner, use_app, use_layout, use_lifetime};
+use crate::ui::context::{copy_text, current_route_owner, use_app, use_layout, use_lifetime};
 use crate::ui::controls::{
     ActionKind, ActionProps, ChoiceOption, FieldProps, TabOption, action_button, action_row,
     check_box, segmented_tabs, select_menu, text_field,
@@ -190,11 +190,14 @@ pub fn converter_page() -> AnyElement {
                         ds_r.save(ow, ui_r.tr("转换设置已保存", "Converter settings saved"))
                             .await;
                         if al_r.get() {
-                            let _ = set_clipboard(url);
-                            ui_r.client.push_notice(ui_r.tr(
-                                "转换链接已生成并复制",
-                                "Conversion URL generated and copied",
-                            ));
+                            copy_text(
+                                &ui_r,
+                                &url,
+                                &ui_r.tr(
+                                    "转换链接已生成并复制",
+                                    "Conversion URL generated and copied",
+                                ),
+                            );
                         }
                     }
                 }
@@ -235,9 +238,10 @@ pub fn converter_page() -> AnyElement {
                         && long_url.get_untracked() == submitted
                     {
                         short_url.set(url.clone());
-                        let _ = set_clipboard(url);
-                        ui_r.client.push_notice(
-                            ui_r.tr("短链接已生成并复制", "Short URL generated and copied"),
+                        copy_text(
+                            &ui_r,
+                            &url,
+                            &ui_r.tr("短链接已生成并复制", "Short URL generated and copied"),
                         );
                     }
                     operation.set(String::new());
@@ -333,11 +337,14 @@ pub fn converter_page() -> AnyElement {
                         ds_r.save(ow, ui_r.tr("转换设置已保存", "Converter settings saved"))
                             .await;
                         if al_r.get() {
-                            let _ = set_clipboard(url);
-                            ui_r.client.push_notice(ui_r.tr(
-                                "配置已上传，地址已填入并复制",
-                                "Configuration uploaded; URL filled and copied",
-                            ));
+                            copy_text(
+                                &ui_r,
+                                &url,
+                                &ui_r.tr(
+                                    "配置已上传，地址已填入并复制",
+                                    "Configuration uploaded; URL filled and copied",
+                                ),
+                            );
                         }
                     }
                 }
@@ -395,742 +402,821 @@ pub fn converter_page() -> AnyElement {
         short_url_ro.set(short_url.get());
     });
 
+    let initialized_memo = computed({
+        let ds = draft_state.clone();
+        move || ds.initialized.get()
+    });
+    let is_advanced_memo = computed({
+        let ds = draft_state.clone();
+        move || ds.draft.with(|x| x.as_ref().is_some_and(|v| v.advanced))
+    });
+    let is_busy_memo = computed(move || !operation.with(String::is_empty));
+    let page_structure = computed({
+        let u = ui.clone();
+        move || {
+            let l = layout.get();
+            (
+                initialized_memo.get(),
+                is_advanced_memo.get(),
+                is_busy_memo.get(),
+                l.overview,
+                l.inset.to_bits(),
+                l.gap.to_bits(),
+                u.chinese.get(),
+                dark(),
+            )
+        }
+    });
+
     scroll()
         .flex_1()
         .child(dynamic(move || {
-            let l = layout.get();
-            let u = ui.clone();
-            let ds = draft_state.clone();
-            let is_busy = !operation.get().is_empty();
-            let is_loading = ds.loading.get();
-            let err = u.client.error_text();
+            let (initialized, is_advanced, is_busy, overview, inset_bits, gap_bits, _zh, _is_dark) =
+                page_structure.get();
+            let inset = f32::from_bits(inset_bits);
+            let gap = f32::from_bits(gap_bits);
 
-            let mut body = view()
-                .w_full()
-                .px(px(l.inset))
-                .pt(px(l.inset))
-                .pb(px(spacing::XXL))
-                .gap(px(spacing::SECTION));
+            untracked(|| {
+                let u = ui.clone();
+                let ds = draft_state.clone();
 
-            if !ds.initialized.get() {
-                let err_view: AnyElement = if err.is_empty() {
-                    hint_text(u.tr("正在读取转换设置…", "Loading conversion settings…"), false)
-                } else {
-                    page_error(Some("converter-load-error"), err, true)
-                };
-                let ds_ret = ds.clone();
-                let u_ret = u.clone();
-                body = body.child(card(
-                    Some(u.t("转换规则", "Conversion rules")),
-                    None,
-                    None,
-                    false,
-                    vec![
-                        err_view,
-                        action_button(ActionProps {
-                            id: None,
-                            label: u.tr("重新读取", "Retry"),
-                            kind: ActionKind::Secondary,
-                            loading: is_loading,
-                            disabled: is_loading,
-                            on_press: Rc::new(move || {
-                                let d = ds_ret.clone();
-                                let ow = owner_handle;
-                                u_ret.client.spawn_task(async move {
-                                    d.load(ow).await;
-                                });
-                            }),
-                            ..Default::default()
-                        }),
-                    ],
-                ));
-                return body;
-            };
-            let _d = ds.draft.with_untracked(|x| x.clone()).unwrap_or_default();
-            let is_advanced = ds.draft.with(|x| x.as_ref().is_some_and(|v| v.advanced));
+                let body = view()
+                    .w_full()
+                    .px(px(inset))
+                    .pt(px(inset))
+                    .pb(px(spacing::XXL))
+                    .gap(px(spacing::SECTION));
 
-            let ds_mode = ds.clone();
-            let mode_tabs = segmented_tabs(
-                vec![
-                    TabOption::simple("basic", u.tr("基础模式", "Basic")),
-                    TabOption::simple("advanced", u.tr("进阶模式", "Advanced")),
-                ],
-                move || {
-                    if ds_mode
-                        .draft
-                        .get()
-                        .is_some_and(|x| x.advanced)
-                    {
-                        "advanced".to_owned()
-                    } else {
-                        "basic".to_owned()
-                    }
-                },
-                {
-                    let ds_m = ds.clone();
-                    move |val| {
-                        ds_m.update(|x| x.advanced = val == "advanced");
-                    }
-                },
-                Some("converter-mode"),
-                false,
-                None,
-                false,
-                false,
-            );
-
-            let mut src_fp = FieldProps::with_signal(
-                u.tr("订阅或节点链接", "Subscription or node links"),
-                source_sub_sig,
-            );
-            src_fp.id = Some("converter-source".to_owned());
-            src_fp.placeholder = Some(u.tr(
-                "每行一个订阅或节点链接",
-                "One subscription or node link per line",
-            ));
-            src_fp.multiline = true;
-            src_fp.disabled = is_busy;
-            {
-                let ds_c = ds.clone();
-                src_fp.on_change = Rc::new(move |val| {
-                    source_sub_sig.set(val.clone());
-                    ds_c.update(|x| x.source_sub_url = val);
-                });
-            }
-
-            let client_opts: Vec<ChoiceOption> = CLIENT_TYPES
-                .iter()
-                .map(|c| ChoiceOption::simple(c.value, c.label))
-                .collect();
-            let ds_cl = ds.clone();
-            let ds_cl_v = ds.clone();
-            let client_sel = select_menu(
-                None,
-                u.tr("目标客户端", "Target client"),
-                move || {
-                    ds_cl_v
-                        .draft
-                        .get()
-                        .map(|x| x.client_type)
-                        .unwrap_or_default()
-                },
-                client_opts,
-                is_busy,
-                move |val| ds_cl.update(|x| x.client_type = val),
-            );
-
-            let mut conv_items = vec![text_field(src_fp), client_sel];
-            if l.overview {
-                let u_b = u.clone();
-                let b_fn = build_fn.clone();
-                conv_items.push(
-                    dynamic(move || {
-                        let empty_src = source_sub_sig.get().trim().is_empty();
-                        let op_now = operation.get();
-                        action_button(ActionProps {
-                            id: Some("converter-build".to_owned()),
-                            label: u_b.tr("生成订阅链接", "Generate subscription URL"),
-                            icon: Some(IconName::RefreshCw),
-                            kind: ActionKind::Primary,
-                            loading: op_now == "build",
-                            disabled: !op_now.is_empty() || empty_src,
-                            on_press: b_fn.clone(),
-                            ..Default::default()
-                        })
-                    })
-                    .into_element(),
-                );
-            }
-
-            let mut left_col = view()
-                .min_w_0()
-                .gap(px(spacing::SECTION))
-                .child(mode_tabs)
-                .child(card(
-                    Some(u.t("转换规则", "Conversion rules")),
-                    None,
-                    None,
-                    false,
-                    conv_items,
-                ));
-            if l.overview {
-                left_col = left_col.flex_grow(1.08);
-            } else {
-                left_col = left_col.w_full();
-            }
-
-            if is_advanced {
-                let mut back_fp = FieldProps::with_signal(
-                    u.tr("转换后端", "Conversion backend"),
-                    backend_sig,
-                );
-                back_fp.placeholder = Some("http://127.0.0.1:25500/sub?".to_owned());
-                back_fp.keyboard_type = KeyboardType::Url;
-                back_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    back_fp.on_change = Rc::new(move |val| {
-                        version.set(String::new());
-                        backend_sig.set(val.clone());
-                        ds_c.update(|x| x.backend = val);
-                    });
+                if !initialized {
+                    let u_init = u.clone();
+                    let ds_init = ds.clone();
+                    return body
+                        .child(dynamic(move || {
+                            let is_loading = ds_init.loading.get();
+                            let err = ds_init.load_error.get();
+                            let err_view: AnyElement = if err.is_empty() {
+                                hint_text(
+                                    u_init.tr("正在读取转换设置…", "Loading conversion settings…"),
+                                    false,
+                                )
+                            } else {
+                                page_error(Some("converter-load-error"), err, true)
+                            };
+                            let ds_ret = ds_init.clone();
+                            let u_ret = u_init.clone();
+                            card(
+                                Some(u_init.t("转换规则", "Conversion rules")),
+                                None,
+                                None,
+                                false,
+                                vec![
+                                    err_view,
+                                    action_button(ActionProps {
+                                        id: None,
+                                        label: u_init.tr("重新读取", "Retry"),
+                                        kind: ActionKind::Secondary,
+                                        loading: is_loading,
+                                        disabled: is_loading,
+                                        on_press: Rc::new(move || {
+                                            let d = ds_ret.clone();
+                                            let ow = owner_handle;
+                                            u_ret.client.spawn_task(async move {
+                                                d.load(ow).await;
+                                            });
+                                        }),
+                                        ..Default::default()
+                                    }),
+                                ],
+                            )
+                        }))
+                        .into_element();
                 }
 
-                let ver_text = version.get();
-                let backend_actions = action_row(vec![
-                    hint_text(
-                        if ver_text.is_empty() {
-                            u.tr("尚未检测后端", "Backend not checked")
-                        } else {
-                            ver_text
-                        },
-                        false,
-                    ),
-                    action_button(ActionProps {
-                        id: None,
-                        label: u.tr("检测", "Check"),
-                        icon: Some(IconName::Network),
-                        kind: ActionKind::Secondary,
-                        small: true,
-                        loading: operation.get() == "version",
-                        disabled: is_busy,
-                        on_press: check_ver_fn.clone(),
-                        ..Default::default()
-                    }),
-                ]);
-
-                let rc_opts: Vec<ChoiceOption> = REMOTE_CONFIGS
-                    .iter()
-                    .map(|r| {
-                        ChoiceOption::simple(
-                            r.value,
-                            if r.label.is_empty() {
-                                u.tr("自定义", "Custom")
-                            } else {
-                                r.label.to_owned()
-                            },
-                        )
-                    })
-                    .collect();
-                let ds_rc1 = ds.clone();
-                let ds_rc2 = ds.clone();
-                let remote_sel = select_menu(
-                    None,
-                    u.tr("远程配置预设", "Remote config preset"),
+                let mode_tabs = segmented_tabs(
+                    vec![
+                        TabOption::simple("basic", u.tr("基础模式", "Basic")),
+                        TabOption::simple("advanced", u.tr("进阶模式", "Advanced")),
+                    ],
                     move || {
-                        let cur = ds_rc1
-                            .draft
-                            .get()
-                            .map(|x| x.remote_config)
-                            .unwrap_or_default();
-                        if REMOTE_CONFIGS.iter().any(|r| r.value == cur) {
-                            cur
+                        if is_advanced_memo.get() {
+                            "advanced".to_owned()
                         } else {
-                            String::new()
+                            "basic".to_owned()
                         }
                     },
-                    rc_opts,
+                    {
+                        let ds_m = ds.clone();
+                        move |val| {
+                            ds_m.update(|x| x.advanced = val == "advanced");
+                        }
+                    },
+                    Some("converter-mode"),
+                    false,
+                    None,
+                    false,
+                    false,
+                );
+
+                let mut src_fp = FieldProps::with_signal(
+                    u.tr("订阅或节点链接", "Subscription or node links"),
+                    source_sub_sig,
+                );
+                src_fp.id = Some("converter-source".to_owned());
+                src_fp.placeholder = Some(u.tr(
+                    "每行一个订阅或节点链接",
+                    "One subscription or node link per line",
+                ));
+                src_fp.multiline = true;
+                src_fp.disabled = is_busy;
+                {
+                    let ds_c = ds.clone();
+                    src_fp.on_change = Rc::new(move |val| {
+                        source_sub_sig.set(val.clone());
+                        ds_c.update(|x| x.source_sub_url = val);
+                    });
+                }
+
+                let client_opts: Vec<ChoiceOption> = CLIENT_TYPES
+                    .iter()
+                    .map(|c| ChoiceOption::simple(c.value, c.label))
+                    .collect();
+                let ds_cl = ds.clone();
+                let ds_cl_v = ds.clone();
+                let client_sel = select_menu(
+                    None,
+                    u.tr("目标客户端", "Target client"),
+                    move || {
+                        ds_cl_v
+                            .draft
+                            .with(|x| x.as_ref().map(|d| d.client_type.clone()).unwrap_or_default())
+                    },
+                    client_opts,
                     is_busy,
-                    move |val| ds_rc2.update(|x| x.remote_config = val),
+                    move |val| ds_cl.update(|x| x.client_type = val),
                 );
 
-                let mut rc_fp = FieldProps::with_signal(
-                    u.tr("远程配置地址", "Remote config URL"),
-                    remote_config_sig,
-                );
-                rc_fp.placeholder = Some(u.tr(
-                    "可选择预设，也可直接输入 URL",
-                    "Choose a preset or enter a URL",
-                ));
-                rc_fp.keyboard_type = KeyboardType::Url;
-                rc_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    rc_fp.on_change = Rc::new(move |val| {
-                        remote_config_sig.set(val.clone());
-                        ds_c.update(|x| x.remote_config = val);
-                    });
-                }
-
-                let mut fn_fp =
-                    FieldProps::with_signal(u.tr("输出文件名", "Output filename"), filename_sig);
-                fn_fp.placeholder =
-                    Some(u.tr("返回的订阅文件名", "Output subscription filename"));
-                fn_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    fn_fp.on_change = Rc::new(move |val| {
-                        filename_sig.set(val.clone());
-                        ds_c.update(|x| x.filename = val);
-                    });
-                }
-
-                let mut cp_fp = FieldProps::with_signal(
-                    u.tr("自定义参数", "Custom parameters"),
-                    custom_params_sig,
-                );
-                cp_fp.placeholder = Some("name=value".to_owned());
-                cp_fp.multiline = true;
-                cp_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    cp_fp.on_change = Rc::new(move |text_val| {
-                        custom_params_sig.set(text_val.clone());
-                        let parsed = text_val
-                            .split('\n')
-                            .filter_map(|line| {
-                                let idx = line.find('=')?;
-                                Some(crate::converter_draft::CustomParam {
-                                    name: line[..idx].trim().to_owned(),
-                                    value: line[idx + 1..].trim().to_owned(),
-                                })
+                let mut conv_items = vec![text_field(src_fp), client_sel];
+                if overview {
+                    let u_b = u.clone();
+                    let b_fn = build_fn.clone();
+                    conv_items.push(
+                        dynamic(move || {
+                            let empty_src = source_sub_sig.with(|s| s.trim().is_empty());
+                            let op_now = operation.get();
+                            action_button(ActionProps {
+                                id: Some("converter-build".to_owned()),
+                                label: u_b.tr("生成订阅链接", "Generate subscription URL"),
+                                icon: Some(IconName::RefreshCw),
+                                kind: ActionKind::Primary,
+                                loading: op_now == "build",
+                                disabled: !op_now.is_empty() || empty_src,
+                                on_press: b_fn.clone(),
+                                ..Default::default()
                             })
-                            .collect();
-                        ds_c.update(|x| x.custom_params = parsed);
-                    });
-                }
-
-                let mut inc_fp = FieldProps::with_signal(
-                    u.tr("包含节点", "Include nodes"),
-                    include_remarks_sig,
-                );
-                inc_fp.placeholder = Some(u.tr(
-                    "节点名必须包含，支持正则",
-                    "Include node names matching a regex",
-                ));
-                inc_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    inc_fp.on_change = Rc::new(move |val| {
-                        include_remarks_sig.set(val.clone());
-                        ds_c.update(|x| x.include_remarks = val);
-                    });
-                }
-
-                let mut exc_fp = FieldProps::with_signal(
-                    u.tr("排除节点", "Exclude nodes"),
-                    exclude_remarks_sig,
-                );
-                exc_fp.placeholder = Some(u.tr(
-                    "排除匹配的节点名，支持正则",
-                    "Exclude node names matching a regex",
-                ));
-                exc_fp.disabled = is_busy;
-                {
-                    let ds_c = ds.clone();
-                    exc_fp.on_change = Rc::new(move |val| {
-                        exclude_remarks_sig.set(val.clone());
-                        ds_c.update(|x| x.exclude_remarks = val);
-                    });
-                }
-
-                type FlagEntry = (
-                    &'static str,
-                    &'static str,
-                    &'static str,
-                    &'static str,
-                    &'static str,
-                );
-                let flag_groups: &[(&str, &str, &[FlagEntry])] = &[
-                    (
-                        "节点与传输协议",
-                        "Nodes and transport",
-                        &[
-                            (
-                                "node_list",
-                                "输出为 Node List",
-                                "Output as Node List",
-                                "只返回节点列表",
-                                "Return nodes only",
-                            ),
-                            (
-                                "emoji",
-                                "Emoji",
-                                "Emoji",
-                                "为节点名添加地区 Emoji",
-                                "Add region emoji to node names",
-                            ),
-                            ("append_type", "附加节点类型", "Append node type", "", ""),
-                            (
-                                "scv",
-                                "跳过证书验证",
-                                "Skip certificate verification",
-                                "",
-                                "",
-                            ),
-                            ("udp", "启用 UDP", "Enable UDP", "", ""),
-                            ("tfo", "TCP Fast Open", "TCP Fast Open", "", ""),
-                        ],
-                    ),
-                    (
-                        "筛选、排序与规则",
-                        "Filtering, sorting and rules",
-                        &[
-                            ("sort", "排序节点", "Sort nodes", "", ""),
-                            ("fdn", "过滤非法节点", "Filter invalid nodes", "", ""),
-                            ("expand", "展开规则", "Expand rules", "", ""),
-                            ("insert", "插入默认节点", "Insert default nodes", "", ""),
-                        ],
-                    ),
-                    (
-                        "客户端兼容字段",
-                        "Client compatibility",
-                        &[
-                            ("surge_doh", "Surge DoH", "Surge DoH", "", ""),
-                            ("clash_doh", "Clash DoH", "Clash DoH", "", ""),
-                            ("new_name", "Clash 新字段", "New Clash field names", "", ""),
-                        ],
-                    ),
-                ];
-
-                let mut flag_sections = Vec::new();
-                for (gzh, group_en, opts) in flag_groups {
-                    let mut rows = Vec::with_capacity(opts.len());
-                    for (idx, (key, zh, en, dzh, den)) in opts.iter().enumerate() {
-                        let key_str = *key;
-                        let ds_get = ds.clone();
-                        let ds_set = ds.clone();
-                        let sub_str = if !dzh.is_empty() {
-                            Some(u.t(dzh, den))
-                        } else {
-                            None
-                        };
-                        rows.push(check_box(
-                            None,
-                            u.tr(zh, en),
-                            sub_str,
-                            move || {
-                                ds_get.draft.get().is_some_and(|cur| match key_str {
-                                    "node_list" => cur.node_list,
-                                    "emoji" => cur.emoji,
-                                    "append_type" => cur.append_type,
-                                    "scv" => cur.scv,
-                                    "udp" => cur.udp,
-                                    "tfo" => cur.tfo,
-                                    "sort" => cur.sort,
-                                    "fdn" => cur.fdn,
-                                    "expand" => cur.expand,
-                                    "insert" => cur.insert,
-                                    "surge_doh" => cur.surge_doh,
-                                    "clash_doh" => cur.clash_doh,
-                                    "new_name" => cur.new_name,
-                                    _ => false,
-                                })
-                            },
-                            is_busy,
-                            true,
-                            idx + 1 < opts.len(),
-                            move |val| {
-                                ds_set.update(|cur| match key_str {
-                                    "node_list" => cur.node_list = val,
-                                    "emoji" => cur.emoji = val,
-                                    "append_type" => cur.append_type = val,
-                                    "scv" => cur.scv = val,
-                                    "udp" => {
-                                        cur.udp = val;
-                                        cur.need_udp = true;
-                                    }
-                                    "tfo" => cur.tfo = val,
-                                    "sort" => cur.sort = val,
-                                    "fdn" => cur.fdn = val,
-                                    "expand" => cur.expand = val,
-                                    "insert" => cur.insert = val,
-                                    "surge_doh" => cur.surge_doh = val,
-                                    "clash_doh" => cur.clash_doh = val,
-                                    "new_name" => cur.new_name = val,
-                                    _ => {}
-                                });
-                            },
-                        ));
-                    }
-                    flag_sections.push(
-                        view()
-                            .gap(px(spacing::XS))
-                            .child(hint_text(u.tr(gzh, group_en), false))
-                            .child(list_surface(None, rows))
-                            .into_element(),
+                        })
+                        .into_element(),
                     );
                 }
 
-                left_col = left_col
+                let mut left_col = view()
+                    .min_w_0()
+                    .gap(px(spacing::SECTION))
+                    .child(mode_tabs)
                     .child(card(
-                        Some(u.t("后端与远程配置", "Backend and remote configuration")),
+                        Some(u.t("转换规则", "Conversion rules")),
+                        None,
+                        None,
+                        false,
+                        conv_items,
+                    ));
+                if overview {
+                    left_col = left_col.flex_grow(1.08);
+                } else {
+                    left_col = left_col.w_full();
+                }
+
+                if is_advanced {
+                    let mut back_fp = FieldProps::with_signal(
+                        u.tr("转换后端", "Conversion backend"),
+                        backend_sig,
+                    );
+                    back_fp.placeholder = Some("http://127.0.0.1:25500/sub?".to_owned());
+                    back_fp.keyboard_type = KeyboardType::Url;
+                    back_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        back_fp.on_change = Rc::new(move |val| {
+                            version.set(String::new());
+                            backend_sig.set(val.clone());
+                            ds_c.update(|x| x.backend = val);
+                        });
+                    }
+
+                    let u_ver = u.clone();
+                    let chk_fn = check_ver_fn.clone();
+                    let backend_actions = dynamic(move || {
+                        let ver_text = version.get();
+                        let op_now = operation.get();
+                        action_row(vec![
+                            hint_text(
+                                if ver_text.is_empty() {
+                                    u_ver.tr("尚未检测后端", "Backend not checked")
+                                } else {
+                                    ver_text
+                                },
+                                false,
+                            ),
+                            action_button(ActionProps {
+                                id: None,
+                                label: u_ver.tr("检测", "Check"),
+                                icon: Some(IconName::Network),
+                                kind: ActionKind::Secondary,
+                                small: true,
+                                loading: op_now == "version",
+                                disabled: !op_now.is_empty(),
+                                on_press: chk_fn.clone(),
+                                ..Default::default()
+                            }),
+                        ])
+                    })
+                    .into_element();
+
+                    let rc_opts: Vec<ChoiceOption> = REMOTE_CONFIGS
+                        .iter()
+                        .map(|r| {
+                            ChoiceOption::simple(
+                                r.value,
+                                if r.label.is_empty() {
+                                    u.tr("自定义", "Custom")
+                                } else {
+                                    r.label.to_owned()
+                                },
+                            )
+                        })
+                        .collect();
+                    let ds_rc1 = ds.clone();
+                    let ds_rc2 = ds.clone();
+                    let remote_sel = select_menu(
+                        None,
+                        u.tr("远程配置预设", "Remote config preset"),
+                        move || {
+                            let cur = ds_rc1
+                                .draft
+                                .with(|x| x.as_ref().map(|d| d.remote_config.clone()).unwrap_or_default());
+                            if REMOTE_CONFIGS.iter().any(|r| r.value == cur) {
+                                cur
+                            } else {
+                                String::new()
+                            }
+                        },
+                        rc_opts,
+                        is_busy,
+                        move |val| ds_rc2.update(|x| x.remote_config = val),
+                    );
+
+                    let mut rc_fp = FieldProps::with_signal(
+                        u.tr("远程配置地址", "Remote config URL"),
+                        remote_config_sig,
+                    );
+                    rc_fp.placeholder = Some(u.tr(
+                        "可选择预设，也可直接输入 URL",
+                        "Choose a preset or enter a URL",
+                    ));
+                    rc_fp.keyboard_type = KeyboardType::Url;
+                    rc_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        rc_fp.on_change = Rc::new(move |val| {
+                            remote_config_sig.set(val.clone());
+                            ds_c.update(|x| x.remote_config = val);
+                        });
+                    }
+
+                    let mut fn_fp =
+                        FieldProps::with_signal(u.tr("输出文件名", "Output filename"), filename_sig);
+                    fn_fp.placeholder =
+                        Some(u.tr("返回的订阅文件名", "Output subscription filename"));
+                    fn_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        fn_fp.on_change = Rc::new(move |val| {
+                            filename_sig.set(val.clone());
+                            ds_c.update(|x| x.filename = val);
+                        });
+                    }
+
+                    let mut cp_fp = FieldProps::with_signal(
+                        u.tr("自定义参数", "Custom parameters"),
+                        custom_params_sig,
+                    );
+                    cp_fp.placeholder = Some("name=value".to_owned());
+                    cp_fp.multiline = true;
+                    cp_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        cp_fp.on_change = Rc::new(move |text_val| {
+                            custom_params_sig.set(text_val.clone());
+                            let parsed = text_val
+                                .split('\n')
+                                .filter_map(|line| {
+                                    let idx = line.find('=')?;
+                                    Some(crate::converter_draft::CustomParam {
+                                        name: line[..idx].trim().to_owned(),
+                                        value: line[idx + 1..].trim().to_owned(),
+                                    })
+                                })
+                                .collect();
+                            ds_c.update(|x| x.custom_params = parsed);
+                        });
+                    }
+
+                    let mut inc_fp = FieldProps::with_signal(
+                        u.tr("包含节点", "Include nodes"),
+                        include_remarks_sig,
+                    );
+                    inc_fp.placeholder = Some(u.tr(
+                        "节点名必须包含，支持正则",
+                        "Include node names matching a regex",
+                    ));
+                    inc_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        inc_fp.on_change = Rc::new(move |val| {
+                            include_remarks_sig.set(val.clone());
+                            ds_c.update(|x| x.include_remarks = val);
+                        });
+                    }
+
+                    let mut exc_fp = FieldProps::with_signal(
+                        u.tr("排除节点", "Exclude nodes"),
+                        exclude_remarks_sig,
+                    );
+                    exc_fp.placeholder = Some(u.tr(
+                        "排除匹配的节点名，支持正则",
+                        "Exclude node names matching a regex",
+                    ));
+                    exc_fp.disabled = is_busy;
+                    {
+                        let ds_c = ds.clone();
+                        exc_fp.on_change = Rc::new(move |val| {
+                            exclude_remarks_sig.set(val.clone());
+                            ds_c.update(|x| x.exclude_remarks = val);
+                        });
+                    }
+
+                    type FlagEntry = (
+                        &'static str,
+                        &'static str,
+                        &'static str,
+                        &'static str,
+                        &'static str,
+                    );
+                    let flag_groups: &[(&str, &str, &[FlagEntry])] = &[
+                        (
+                            "节点与传输协议",
+                            "Nodes and transport",
+                            &[
+                                (
+                                    "node_list",
+                                    "输出为 Node List",
+                                    "Output as Node List",
+                                    "只返回节点列表",
+                                    "Return nodes only",
+                                ),
+                                (
+                                    "emoji",
+                                    "Emoji",
+                                    "Emoji",
+                                    "为节点名添加地区 Emoji",
+                                    "Add region emoji to node names",
+                                ),
+                                ("append_type", "附加节点类型", "Append node type", "", ""),
+                                (
+                                    "scv",
+                                    "跳过证书验证",
+                                    "Skip certificate verification",
+                                    "",
+                                    "",
+                                ),
+                                ("udp", "启用 UDP", "Enable UDP", "", ""),
+                                ("tfo", "TCP Fast Open", "TCP Fast Open", "", ""),
+                            ],
+                        ),
+                        (
+                            "筛选、排序与规则",
+                            "Filtering, sorting and rules",
+                            &[
+                                ("sort", "排序节点", "Sort nodes", "", ""),
+                                ("fdn", "过滤非法节点", "Filter invalid nodes", "", ""),
+                                ("expand", "展开规则", "Expand rules", "", ""),
+                                ("insert", "插入默认节点", "Insert default nodes", "", ""),
+                            ],
+                        ),
+                        (
+                            "客户端兼容字段",
+                            "Client compatibility",
+                            &[
+                                ("surge_doh", "Surge DoH", "Surge DoH", "", ""),
+                                ("clash_doh", "Clash DoH", "Clash DoH", "", ""),
+                                ("new_name", "Clash 新字段", "New Clash field names", "", ""),
+                            ],
+                        ),
+                    ];
+
+                    let mut flag_sections = Vec::new();
+                    for (gzh, group_en, opts) in flag_groups {
+                        let mut rows = Vec::with_capacity(opts.len());
+                        for (idx, (key, zh, en, dzh, den)) in opts.iter().enumerate() {
+                            let key_str = *key;
+                            let ds_get = ds.clone();
+                            let ds_set = ds.clone();
+                            let sub_str = if !dzh.is_empty() {
+                                Some(u.t(dzh, den))
+                            } else {
+                                None
+                            };
+                            rows.push(check_box(
+                                None,
+                                u.tr(zh, en),
+                                sub_str,
+                                move || {
+                                    ds_get.draft.with(|x| {
+                                        x.as_ref().is_some_and(|cur| match key_str {
+                                            "node_list" => cur.node_list,
+                                            "emoji" => cur.emoji,
+                                            "append_type" => cur.append_type,
+                                            "scv" => cur.scv,
+                                            "udp" => cur.udp,
+                                            "tfo" => cur.tfo,
+                                            "sort" => cur.sort,
+                                            "fdn" => cur.fdn,
+                                            "expand" => cur.expand,
+                                            "insert" => cur.insert,
+                                            "surge_doh" => cur.surge_doh,
+                                            "clash_doh" => cur.clash_doh,
+                                            "new_name" => cur.new_name,
+                                            _ => false,
+                                        })
+                                    })
+                                },
+                                is_busy,
+                                true,
+                                idx + 1 < opts.len(),
+                                move |val| {
+                                    ds_set.update(|cur| match key_str {
+                                        "node_list" => cur.node_list = val,
+                                        "emoji" => cur.emoji = val,
+                                        "append_type" => cur.append_type = val,
+                                        "scv" => cur.scv = val,
+                                        "udp" => {
+                                            cur.udp = val;
+                                            cur.need_udp = true;
+                                        }
+                                        "tfo" => cur.tfo = val,
+                                        "sort" => cur.sort = val,
+                                        "fdn" => cur.fdn = val,
+                                        "expand" => cur.expand = val,
+                                        "insert" => cur.insert = val,
+                                        "surge_doh" => cur.surge_doh = val,
+                                        "clash_doh" => cur.clash_doh = val,
+                                        "new_name" => cur.new_name = val,
+                                        _ => {}
+                                    });
+                                },
+                            ));
+                        }
+                        flag_sections.push(
+                            view()
+                                .gap(px(spacing::XS))
+                                .child(hint_text(u.tr(gzh, group_en), false))
+                                .child(list_surface(None, rows))
+                                .into_element(),
+                        );
+                    }
+
+                    left_col = left_col
+                        .child(card(
+                            Some(u.t("后端与远程配置", "Backend and remote configuration")),
+                            Some(u.t(
+                                "转换请求由目标服务处理，请只使用信任的后端。",
+                                "Conversion requests are handled by the selected service. Use a trusted backend.",
+                            )),
+                            None,
+                            false,
+                            vec![
+                                text_field(back_fp),
+                                backend_actions,
+                                remote_sel,
+                                text_field(rc_fp),
+                                text_field(fn_fp),
+                                text_field(cp_fp),
+                            ],
+                        ))
+                        .child(card(
+                            Some(u.t("过滤", "Filter")),
+                            None,
+                            None,
+                            false,
+                            vec![text_field(inc_fp), text_field(exc_fp)],
+                        ))
+                        .child(
+                            view()
+                                .gap(px(spacing::SM))
+                                .child(section_header(
+                                    u.tr("输出与定制选项", "Output and customization"),
+                                    None,
+                                    None,
+                                ))
+                                .child(view().gap(px(spacing::MD)).children(flag_sections)),
+                        );
+                }
+
+                // Right / Result column — keep all TextInputs persistently mounted; only scope banners & buttons.
+                let mut result_items: Vec<AnyElement> = vec![
+                    when(move || stale.get(), {
+                        let u_st = u.clone();
+                        move || {
+                            alert_banner(
+                                StatusTone::Warning,
+                                Some(u_st.t("参数已变更", "Inputs changed")),
+                                u_st.tr(
+                                    "输入或选项已改变，以下结果已失效。重新生成后才能复制或导入。",
+                                    "Inputs or options changed. This result is outdated. Generate again before copying or importing.",
+                                ),
+                                vec![],
+                            )
+                        }
+                    })
+                    .into_element(),
+                ];
+                if !overview {
+                    let u_b = u.clone();
+                    let b_fn = build_fn.clone();
+                    result_items.push(
+                        dynamic(move || {
+                            let empty_src = source_sub_sig.with(|s| s.trim().is_empty());
+                            let op_now = operation.get();
+                            action_button(ActionProps {
+                                id: Some("converter-build".to_owned()),
+                                label: u_b.tr("生成订阅链接", "Generate subscription URL"),
+                                icon: Some(IconName::RefreshCw),
+                                kind: ActionKind::Primary,
+                                loading: op_now == "build",
+                                disabled: !op_now.is_empty() || empty_src,
+                                on_press: b_fn.clone(),
+                                ..Default::default()
+                            })
+                        })
+                        .into_element(),
+                    );
+                }
+
+                let mut long_fp =
+                    FieldProps::with_signal(u.tr("定制订阅", "Customized subscription"), long_url_ro);
+                long_fp.placeholder = Some(u.tr("生成后显示长链接", "Generated long URL"));
+                long_fp.multiline = true;
+                long_fp.disabled = true;
+                long_fp.on_change = Rc::new(|_| {});
+
+                let mut short_fp =
+                    FieldProps::with_signal(u.tr("订阅短链", "Short URL"), short_url_ro);
+                short_fp.placeholder = Some(u.tr("生成后显示短链接", "Generated short URL"));
+                short_fp.disabled = true;
+                short_fp.on_change = Rc::new(|_| {});
+
+                let u_ra = u.clone();
+                let sh_fn = shorten_fn.clone();
+                let long_actions = dynamic(move || {
+                    let is_stale = stale.get();
+                    let lu_now = long_url.get();
+                    let op_now = operation.get();
+                    let u_cl1 = u_ra.clone();
+                    let lu_copy = lu_now.clone();
+                    action_row(vec![
+                        action_button(ActionProps {
+                            id: None,
+                            label: u_ra.tr("复制长链", "Copy long URL"),
+                            icon: Some(IconName::Copy),
+                            kind: ActionKind::Secondary,
+                            small: true,
+                            disabled: lu_now.is_empty() || is_stale,
+                            on_press: Rc::new(move || {
+                                copy_text(
+                                    &u_cl1,
+                                    &lu_copy,
+                                    &u_cl1.tr("长链接已复制", "Long URL copied"),
+                                );
+                            }),
+                            ..Default::default()
+                        }),
+                        action_button(ActionProps {
+                            id: None,
+                            label: u_ra.tr("生成短链", "Generate short URL"),
+                            icon: Some(IconName::Link),
+                            kind: ActionKind::Secondary,
+                            small: true,
+                            loading: op_now == "short",
+                            disabled: !op_now.is_empty() || lu_now.is_empty() || is_stale,
+                            on_press: sh_fn.clone(),
+                            ..Default::default()
+                        }),
+                    ])
+                })
+                .into_element();
+
+                let u_sa = u.clone();
+                let short_and_clash_actions = dynamic(move || {
+                    let is_stale = stale.get();
+                    let lu_now = long_url.get();
+                    let su_now = short_url.get();
+                    let busy_now = !operation.with(String::is_empty);
+                    let mut col = view().gap(px(spacing::SM));
+                    if !su_now.is_empty() {
+                        let u_cl2 = u_sa.clone();
+                        let su_copy = su_now.clone();
+                        col = col.child(action_button(ActionProps {
+                            id: None,
+                            label: u_sa.tr("复制短链接", "Copy short URL"),
+                            icon: Some(IconName::Copy),
+                            kind: ActionKind::Secondary,
+                            disabled: is_stale,
+                            on_press: Rc::new(move || {
+                                copy_text(
+                                    &u_cl2,
+                                    &su_copy,
+                                    &u_cl2.tr("短链接已复制", "Short URL copied"),
+                                );
+                            }),
+                            ..Default::default()
+                        }));
+                    }
+                    let c_clash = u_sa.client.clone();
+                    let clash_target = if !su_now.is_empty() {
+                        su_now
+                    } else {
+                        lu_now.clone()
+                    };
+                    col.child(action_button(ActionProps {
+                        id: None,
+                        label: u_sa.tr("一键导入 Clash", "Import into Clash"),
+                        icon: Some(IconName::ExternalLink),
+                        kind: ActionKind::Secondary,
+                        disabled: busy_now || lu_now.is_empty() || is_stale,
+                        on_press: Rc::new(move || {
+                            c_clash.open_external_url(&format!(
+                                "clash://install-config?url={}",
+                                encode_uri_component(&clash_target)
+                            ));
+                        }),
+                        ..Default::default()
+                    }))
+                    .into_element()
+                })
+                .into_element();
+
+                result_items.push(text_field(long_fp));
+                result_items.push(long_actions);
+                result_items.push(text_field(short_fp));
+                result_items.push(short_and_clash_actions);
+
+                let mut parse_fp =
+                    FieldProps::with_signal(u.tr("转换地址", "Conversion URL"), parse_url);
+                parse_fp.placeholder = Some("https://…/sub?target=clash&url=…".to_owned());
+                parse_fp.multiline = true;
+                parse_fp.disabled = is_busy;
+
+                let mut sapi_fp = FieldProps::with_signal(
+                    u.tr("短链服务", "Short URL service"),
+                    short_url_api_sig,
+                );
+                sapi_fp.keyboard_type = KeyboardType::Url;
+                sapi_fp.disabled = is_busy;
+                {
+                    let ds_c = ds.clone();
+                    sapi_fp.on_change = Rc::new(move |val| {
+                        short_url_api_sig.set(val.clone());
+                        ds_c.update(|x| x.short_url_api = val);
+                    });
+                }
+
+                let mut capi_fp = FieldProps::with_signal(
+                    u.tr("配置上传服务", "Config upload service"),
+                    config_upload_api_sig,
+                );
+                capi_fp.keyboard_type = KeyboardType::Url;
+                capi_fp.disabled = is_busy;
+                {
+                    let ds_c = ds.clone();
+                    capi_fp.on_change = Rc::new(move |val| {
+                        config_upload_api_sig.set(val.clone());
+                        ds_c.update(|x| x.config_upload_api = val);
+                    });
+                }
+
+                let mut up_fp = FieldProps::with_signal(
+                    u.tr("远程配置内容", "Remote config content"),
+                    upload_text,
+                );
+                up_fp.placeholder = Some(u.tr(
+                    "粘贴 subconverter INI 配置",
+                    "Paste a subconverter INI configuration",
+                ));
+                up_fp.multiline = true;
+                up_fp.disabled = is_busy;
+                {
+                    let ue = upload_edits.clone();
+                    up_fp.on_change = Rc::new(move |val| {
+                        ue.set(ue.get() + 1);
+                        upload_text.set(val);
+                    });
+                }
+
+                let u_parse = u.clone();
+                let p_fn = parse_fn.clone();
+                let parse_btn = dynamic(move || {
+                    let op_now = operation.get();
+                    let empty = parse_url.with(|s| s.trim().is_empty());
+                    action_button(ActionProps {
+                        id: None,
+                        label: u_parse.tr("解析并载入", "Parse and load"),
+                        icon: Some(IconName::Download),
+                        kind: ActionKind::Secondary,
+                        loading: op_now == "parse",
+                        disabled: !op_now.is_empty() || empty,
+                        on_press: p_fn.clone(),
+                        ..Default::default()
+                    })
+                })
+                .into_element();
+
+                let u_up = u.clone();
+                let u_fn = upload_fn.clone();
+                let upload_btn = dynamic(move || {
+                    let op_now = operation.get();
+                    let empty = upload_text.with(|s| s.trim().is_empty());
+                    action_button(ActionProps {
+                        id: None,
+                        label: u_up.tr("上传并使用配置", "Upload and use configuration"),
+                        icon: Some(IconName::FileUp),
+                        kind: ActionKind::Secondary,
+                        loading: op_now == "upload",
+                        disabled: !op_now.is_empty() || empty,
+                        on_press: u_fn.clone(),
+                        ..Default::default()
+                    })
+                })
+                .into_element();
+
+                let mut right_col = view()
+                    .min_w_0()
+                    .gap(px(spacing::SECTION))
+                    .child(card(
+                        Some(u.t("生成结果", "Generated result")),
                         Some(u.t(
-                            "转换请求由目标服务处理，请只使用信任的后端。",
-                            "Conversion requests are handled by the selected service. Use a trusted backend.",
+                            "访问时会将订阅地址发送给转换服务",
+                            "Opening the link sends subscription URLs to the conversion service",
+                        )),
+                        None,
+                        false,
+                        result_items,
+                    ))
+                    .child(card(
+                        Some(u.t("从长链或短链解析", "Parse a long or short URL")),
+                        None,
+                        None,
+                        false,
+                        vec![text_field(parse_fp), parse_btn],
+                    ))
+                    .child(card(
+                        Some(u.t("辅助服务", "Supporting services")),
+                        Some(u.t(
+                            "配置与短链内容会发送至所填写的服务，请谨慎选择。",
+                            "Content is sent to the configured upload and short URL services. Choose them carefully.",
                         )),
                         None,
                         false,
                         vec![
-                            text_field(back_fp),
-                            backend_actions,
-                            remote_sel,
-                            text_field(rc_fp),
-                            text_field(fn_fp),
-                            text_field(cp_fp),
+                            text_field(sapi_fp),
+                            text_field(capi_fp),
+                            text_field(up_fp),
+                            upload_btn,
                         ],
-                    ))
-                    .child(card(
-                        Some(u.t("过滤", "Filter")),
-                        None,
-                        None,
-                        false,
-                        vec![text_field(inc_fp), text_field(exc_fp)],
-                    ))
-                    .child(
-                        view()
-                            .gap(px(spacing::SM))
-                            .child(section_header(
-                                u.tr("输出与定制选项", "Output and customization"),
-                                None,
-                                None,
-                            ))
-                            .child(view().gap(px(spacing::MD)).children(flag_sections)),
-                    );
-            }
-
-            // Right / Result column
-            let is_stale = stale.get();
-            let lu_now = long_url.get();
-            let su_now = short_url.get();
-            let mut result_items = Vec::new();
-            if is_stale {
-                result_items.push(alert_banner(
-                    StatusTone::Warning,
-                    Some(u.t("参数已变更", "Inputs changed")),
-                    u.tr(
-                        "输入或选项已改变，以下结果已失效。重新生成后才能复制或导入。",
-                        "Inputs or options changed. This result is outdated. Generate again before copying or importing.",
-                    ),
-                    vec![],
-                ));
-            }
-            if !l.overview {
-                let u_b = u.clone();
-                let b_fn = build_fn.clone();
-                result_items.push(
-                    dynamic(move || {
-                        let empty_src = source_sub_sig.get().trim().is_empty();
-                        let op_now = operation.get();
-                        action_button(ActionProps {
-                            id: Some("converter-build".to_owned()),
-                            label: u_b.tr("生成订阅链接", "Generate subscription URL"),
-                            icon: Some(IconName::RefreshCw),
-                            kind: ActionKind::Primary,
-                            loading: op_now == "build",
-                            disabled: !op_now.is_empty() || empty_src,
-                            on_press: b_fn.clone(),
-                            ..Default::default()
-                        })
-                    })
-                    .into_element(),
-                );
-            }
-
-            let mut long_fp =
-                FieldProps::with_signal(u.tr("定制订阅", "Customized subscription"), long_url_ro);
-            long_fp.placeholder = Some(u.tr("生成后显示长链接", "Generated long URL"));
-            long_fp.multiline = true;
-            long_fp.disabled = true;
-            long_fp.on_change = Rc::new(|_| {});
-
-            let u_cl1 = u.clone();
-            let lu_copy = lu_now.clone();
-            let copy_long_btn = action_button(ActionProps {
-                id: None,
-                label: u.tr("复制长链", "Copy long URL"),
-                icon: Some(IconName::Copy),
-                kind: ActionKind::Secondary,
-                small: true,
-                disabled: lu_now.is_empty() || is_stale,
-                on_press: Rc::new(move || {
-                    let _ = set_clipboard(lu_copy.clone());
-                    u_cl1
-                        .client
-                        .push_notice(u_cl1.tr("长链接已复制", "Long URL copied"));
-                }),
-                ..Default::default()
-            });
-
-            let short_btn = action_button(ActionProps {
-                id: None,
-                label: u.tr("生成短链", "Generate short URL"),
-                icon: Some(IconName::Link),
-                kind: ActionKind::Secondary,
-                small: true,
-                loading: operation.get() == "short",
-                disabled: is_busy || lu_now.is_empty() || is_stale,
-                on_press: shorten_fn.clone(),
-                ..Default::default()
-            });
-
-            let mut short_fp = FieldProps::with_signal(u.tr("订阅短链", "Short URL"), short_url_ro);
-            short_fp.placeholder = Some(u.tr("生成后显示短链接", "Generated short URL"));
-            short_fp.disabled = true;
-            short_fp.on_change = Rc::new(|_| {});
-
-            result_items.push(text_field(long_fp));
-            result_items.push(action_row(vec![copy_long_btn, short_btn]));
-            result_items.push(text_field(short_fp));
-
-            if !su_now.is_empty() {
-                let u_cl2 = u.clone();
-                let su_copy = su_now.clone();
-                result_items.push(action_button(ActionProps {
-                    id: None,
-                    label: u.tr("复制短链接", "Copy short URL"),
-                    icon: Some(IconName::Copy),
-                    kind: ActionKind::Secondary,
-                    disabled: is_stale,
-                    on_press: Rc::new(move || {
-                        let _ = set_clipboard(su_copy.clone());
-                        u_cl2
-                            .client
-                            .push_notice(u_cl2.tr("短链接已复制", "Short URL copied"));
-                    }),
-                    ..Default::default()
-                }));
-            }
-
-            let c_clash = u.client.clone();
-            let clash_target = if !su_now.is_empty() {
-                su_now
-            } else {
-                lu_now.clone()
-            };
-            result_items.push(action_button(ActionProps {
-                id: None,
-                label: u.tr("一键导入 Clash", "Import into Clash"),
-                icon: Some(IconName::ExternalLink),
-                kind: ActionKind::Secondary,
-                disabled: is_busy || lu_now.is_empty() || is_stale,
-                on_press: Rc::new(move || {
-                    c_clash.open_external_url(&format!(
-                        "clash://install-config?url={}",
-                        encode_uri_component(&clash_target)
                     ));
-                }),
-                ..Default::default()
-            }));
+                if overview {
+                    right_col = right_col.flex_grow(0.92);
+                } else {
+                    right_col = right_col.w_full();
+                }
 
-            let mut parse_fp = FieldProps::with_signal(u.tr("转换地址", "Conversion URL"), parse_url);
-            parse_fp.placeholder = Some("https://…/sub?target=clash&url=…".to_owned());
-            parse_fp.multiline = true;
-            parse_fp.disabled = is_busy;
-
-            let mut sapi_fp = FieldProps::with_signal(
-                u.tr("短链服务", "Short URL service"),
-                short_url_api_sig,
-            );
-            sapi_fp.keyboard_type = KeyboardType::Url;
-            sapi_fp.disabled = is_busy;
-            {
-                let ds_c = ds.clone();
-                sapi_fp.on_change = Rc::new(move |val| {
-                    short_url_api_sig.set(val.clone());
-                    ds_c.update(|x| x.short_url_api = val);
-                });
-            }
-
-            let mut capi_fp = FieldProps::with_signal(
-                u.tr("配置上传服务", "Config upload service"),
-                config_upload_api_sig,
-            );
-            capi_fp.keyboard_type = KeyboardType::Url;
-            capi_fp.disabled = is_busy;
-            {
-                let ds_c = ds.clone();
-                capi_fp.on_change = Rc::new(move |val| {
-                    config_upload_api_sig.set(val.clone());
-                    ds_c.update(|x| x.config_upload_api = val);
-                });
-            }
-
-            let mut up_fp =
-                FieldProps::with_signal(u.tr("远程配置内容", "Remote config content"), upload_text);
-            up_fp.placeholder = Some(u.tr(
-                "粘贴 subconverter INI 配置",
-                "Paste a subconverter INI configuration",
-            ));
-            up_fp.multiline = true;
-            up_fp.disabled = is_busy;
-            {
-                let ue = upload_edits.clone();
-                up_fp.on_change = Rc::new(move |val| {
-                    ue.set(ue.get() + 1);
-                    upload_text.set(val);
-                });
-            }
-
-            let mut right_col = view()
-                .min_w_0()
-                .gap(px(spacing::SECTION))
-                .child(card(
-                    Some(u.t("生成结果", "Generated result")),
-                    Some(u.t(
-                        "访问时会将订阅地址发送给转换服务",
-                        "Opening the link sends subscription URLs to the conversion service",
-                    )),
-                    None,
-                    false,
-                    result_items,
-                ))
-                .child(card(
-                    Some(u.t("从长链或短链解析", "Parse a long or short URL")),
-                    None,
-                    None,
-                    false,
-                    vec![
-                        text_field(parse_fp),
-                        action_button(ActionProps {
-                            id: None,
-                            label: u.tr("解析并载入", "Parse and load"),
-                            icon: Some(IconName::Download),
-                            kind: ActionKind::Secondary,
-                            loading: operation.get() == "parse",
-                            disabled: is_busy || parse_url.get().trim().is_empty(),
-                            on_press: parse_fn.clone(),
-                            ..Default::default()
-                        }),
-                    ],
-                ))
-                .child(card(
-                    Some(u.t("辅助服务", "Supporting services")),
-                    Some(u.t(
-                        "配置与短链内容会发送至所填写的服务，请谨慎选择。",
-                        "Content is sent to the configured upload and short URL services. Choose them carefully.",
-                    )),
-                    None,
-                    false,
-                    vec![
-                        text_field(sapi_fp),
-                        text_field(capi_fp),
-                        text_field(up_fp),
-                        action_button(ActionProps {
-                            id: None,
-                            label: u.tr("上传并使用配置", "Upload and use configuration"),
-                            icon: Some(IconName::FileUp),
-                            kind: ActionKind::Secondary,
-                            loading: operation.get() == "upload",
-                            disabled: is_busy || upload_text.get().trim().is_empty(),
-                            on_press: upload_fn.clone(),
-                            ..Default::default()
-                        }),
-                    ],
-                ));
-            if l.overview {
-                right_col = right_col.flex_grow(0.92);
-            } else {
-                right_col = right_col.w_full();
-            }
-
-            let mut grid = view().w_full().items_start();
-            if l.overview {
-                grid = grid.flex_row().gap(px(l.gap));
-            } else {
-                grid = grid.flex_col().gap(px(spacing::SECTION));
-            }
-            body.child(grid.child(left_col).child(right_col))
+                let mut grid = view().w_full().items_start();
+                if overview {
+                    grid = grid.flex_row().gap(px(gap));
+                } else {
+                    grid = grid.flex_col().gap(px(spacing::SECTION));
+                }
+                body.child(grid.child(left_col).child(right_col))
+                    .into_element()
+            })
         }))
         .into_element()
 }

@@ -238,14 +238,14 @@ pub fn summary_policy_groups() -> AnyElement {
     let ui_dyn = ui;
     dynamic(move || {
         let u = ui_dyn.clone();
-        let Some(state) = u.client.state() else {
+        let Some(mode) = u.client.with_config(|c| c.map(|x| x.mode.clone())) else {
             return view().into_element();
         };
         let Some(summary) = u.client.domains().summary() else {
             return view().into_element();
         };
         let mut all_groups = summary.groups;
-        all_groups.sort_by(|a, b| compare_proxy_groups(a, b, &state.mode));
+        all_groups.sort_by(|a, b| compare_proxy_groups(a, b, &mode));
 
         let group_names: HashSet<String> = all_groups.iter().map(|g| g.name.clone()).collect();
         let pending_reqs = u.client.pending_requests();
@@ -262,11 +262,14 @@ pub fn summary_policy_groups() -> AnyElement {
                 domain: DomainName::Proxies,
                 group_key: Some(group.name.clone()),
             };
-            let roster = u
-                .client
-                .domains()
-                .proxies_group(&group.name)
-                .and_then(|d| d.proxy_groups.into_iter().find(|r| r.name == group.name));
+            let roster = if is_open {
+                u.client
+                    .domains()
+                    .proxies_group(&group.name)
+                    .and_then(|d| d.proxy_groups.into_iter().find(|r| r.name == group.name))
+            } else {
+                None
+            };
             let members: Vec<&Proxy> = roster
                 .as_ref()
                 .map(|r| group_members(&all_groups, r))
@@ -588,86 +591,129 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
     let ui_rows = ui_dyn.clone();
     let gname_rows = group_name.clone();
     let rows_memo = computed(move || {
-        let Some(state) = ui_rows.client.state() else {
-            return (None, Vec::<Proxy>::new(), HashSet::<String>::new());
-        };
         let q = query.get();
-        let all_names: HashSet<String> =
-            state.proxy_groups.iter().map(|g| g.name.clone()).collect();
-        let Some(group) = state
-            .proxy_groups
-            .iter()
-            .find(|g| g.name == gname_rows)
-            .cloned()
-        else {
-            return (None, Vec::new(), all_names);
-        };
-        let members: Vec<Proxy> = group_members(&state.proxy_groups, &group)
-            .into_iter()
-            .filter(|p| {
-                let d_str = p.delay_ms.map(|d| d.to_string()).unwrap_or_default();
-                let sel_tag = if p.selected {
-                    "selected 当前 已选"
-                } else {
-                    ""
-                };
-                includes(
-                    &q,
-                    &[
-                        Some(&group.name),
-                        Some(&p.name),
-                        Some(&p.proxy_type),
-                        Some(&d_str),
-                        Some(sel_tag),
-                    ],
-                )
-            })
-            .cloned()
-            .collect();
-        (Some(group), members, all_names)
+        ui_rows.client.with_proxies(|domain| {
+            let Some(domain) = domain else {
+                return (None, Vec::<Proxy>::new(), HashSet::<String>::new());
+            };
+            let all_names: HashSet<String> =
+                domain.proxy_groups.iter().map(|g| g.name.clone()).collect();
+            let Some(group) = domain
+                .proxy_groups
+                .iter()
+                .find(|g| g.name == gname_rows)
+                .cloned()
+            else {
+                return (None, Vec::new(), all_names);
+            };
+            let members: Vec<Proxy> = group_members(&domain.proxy_groups, &group)
+                .into_iter()
+                .filter(|p| {
+                    let d_str = p.delay_ms.map(|d| d.to_string()).unwrap_or_default();
+                    let sel_tag = if p.selected {
+                        "selected 当前 已选"
+                    } else {
+                        ""
+                    };
+                    includes(
+                        &q,
+                        &[
+                            Some(&group.name),
+                            Some(&p.name),
+                            Some(&p.proxy_type),
+                            Some(&d_str),
+                            Some(sel_tag),
+                        ],
+                    )
+                })
+                .cloned()
+                .collect();
+            (Some(group), members, all_names)
+        })
+    });
+
+    let group_state_memo = computed({
+        let c = ui_dyn.client.clone();
+        let gn = group_name.clone();
+        move || {
+            let pending_reqs = c.pending_requests();
+            let pending_g = pending_group_selection(&pending_reqs, &gn).cloned();
+            let domains_has = c.domains().has(&[DomainName::Config, DomainName::Proxies]);
+            let domains_err = !c
+                .domain_error(&[DomainName::Config, DomainName::Proxies])
+                .is_empty();
+            let domains_fresh = c
+                .domains()
+                .fresh_domains(&[DomainName::Config, DomainName::Proxies]);
+            let selecting_any = c.is_pending("proxies.select") || c.is_pending("proxies.unfix");
+            (
+                pending_g,
+                domains_has,
+                domains_err,
+                domains_fresh,
+                selecting_any,
+            )
+        }
+    });
+
+    let valid_selected = computed(move || {
+        rows_memo.with(|(g, m, _)| {
+            let group = g.as_ref()?;
+            selected_member(group)
+                .filter(|s| m.iter().any(|p| p.name == *s))
+                .map(str::to_owned)
+        })
     });
 
     let ui_list = ui_dyn.clone();
     let gname_keys = group_name;
-    let mut vl = virtual_list(
+    let mut vl = list(
         move || rows_memo.with(|(_, m, _)| m.len()),
         move |pos| {
             let uc = ui_list.clone();
+            // Row-level memos short-circuit unchanged member rows via PartialEq.
+            let cell_memo = computed(move || {
+                rows_memo.with(|(g, m, names)| {
+                    let group = g.as_ref()?;
+                    let proxy = m.get(pos.index())?;
+                    Some((
+                        group.name.clone(),
+                        group.group_type.clone(),
+                        group.selected.clone(),
+                        group.fixed.clone(),
+                        proxy.clone(),
+                        names.contains(&proxy.name),
+                    ))
+                })
+            });
             dynamic(move || {
-                let (group_opt, proxy_opt, all_names) = rows_memo
-                    .with(|(g, m, names)| (g.clone(), m.get(pos.index()).cloned(), names.clone()));
-                let (Some(group), Some(proxy)) = (group_opt, proxy_opt) else {
+                let Some((g_name, g_type, g_selected_raw, g_fixed_raw, proxy, nested)) =
+                    cell_memo.get()
+                else {
                     return view().into_element();
                 };
-                let pending_reqs = uc.client.pending_requests();
-                let pending_g = pending_group_selection(&pending_reqs, &group.name);
-                let server_sel = selected_member(&group);
-                let has_mem = server_sel
-                    .is_some_and(|s| rows_memo.with(|(_, m, _)| m.iter().any(|p| p.name == s)));
-                let g_sel = optimistic_selected(if has_mem { server_sel } else { None }, pending_g);
+                let server_sel = valid_selected.get();
+                let (pending_g, domains_has, domains_err, domains_fresh, selecting_any) =
+                    group_state_memo.get();
+                let group = ProxyGroup {
+                    name: g_name,
+                    group_type: g_type,
+                    selected: g_selected_raw,
+                    fixed: g_fixed_raw,
+                    proxies: Vec::new(),
+                    member_count: None,
+                    effective_selected_node: None,
+                };
+                let g_sel = optimistic_selected(server_sel.as_deref(), pending_g.as_ref());
                 let active = g_sel.as_deref() == Some(proxy.name.as_str());
-                let pinned =
-                    optimistic_fixed(&group, pending_g).as_deref() == Some(proxy.name.as_str());
-                let nested = all_names.contains(&proxy.name);
-                let busy_target = is_selection_target(pending_g, &group, &proxy.name);
+                let pinned = optimistic_fixed(&group, pending_g.as_ref()).as_deref()
+                    == Some(proxy.name.as_str());
+                let busy_target = is_selection_target(pending_g.as_ref(), &group, &proxy.name);
 
                 let selectable = selectable_group(&group);
-                let domains_has = uc
-                    .client
-                    .domains()
-                    .has(&[DomainName::Config, DomainName::Proxies]);
-                let domains_err = uc
-                    .client
-                    .domain_error(&[DomainName::Config, DomainName::Proxies]);
-                let domains_fresh = uc
-                    .client
-                    .domains()
-                    .fresh_domains(&[DomainName::Config, DomainName::Proxies]);
-                let selecting_any =
-                    uc.client.is_pending("proxies.select") || uc.client.is_pending("proxies.unfix");
                 let disabled = !selectable
                     || !domains_has
-                    || !domains_err.is_empty()
+                    || domains_err
                     || (!domains_fresh && !selecting_any);
 
                 let delay_str = if is_timeout(&proxy) {
@@ -872,12 +918,17 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
 
     let ui_groups = ui.clone();
     let groups_memo = computed(move || {
-        let Some(state) = ui_groups.client.state() else {
-            return Vec::new();
-        };
-        let mut g = state.proxy_groups;
-        g.sort_by(|a, b| compare_proxy_groups(a, b, &state.mode));
-        g
+        let mode = ui_groups
+            .client
+            .with_config(|c| c.map(|x| x.mode.clone()).unwrap_or_default());
+        ui_groups.client.with_proxies(|domain| {
+            let Some(domain) = domain else {
+                return Vec::new();
+            };
+            let mut g = domain.proxy_groups.clone();
+            g.sort_by(|a, b| compare_proxy_groups(a, b, &mode));
+            g
+        })
     });
 
     let selected_group_memo = computed(move || {
@@ -892,6 +943,9 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
             None
         }
     });
+
+    let target_group_name =
+        computed(move || selected_group_memo.with(|g| g.as_ref().map(|x| x.name.clone())));
 
     let filtered_memo = computed(move || {
         let q = query.get();
@@ -911,376 +965,435 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
             .collect()
     });
 
-    let build_top_search: Rc<dyn Fn() -> AnyElement> = {
+    // Keep proxies-search persistently mounted across keystrokes and proxy updates.
+    let top_search = {
         let ui_top = ui.clone();
-        Rc::new(move || {
+        let top_lang = computed({
             let u = ui_top.clone();
-            let search = search_field(
-                Some("proxies-search"),
-                Some(u.t("搜索节点或策略组", "Search nodes or groups")),
-                query,
-                u.tr("搜索节点或策略组", "Search nodes or groups"),
-                false,
-                None,
-            );
-
-            let mut wrap = view().gap(px(spacing::SM)).child(search);
-            if !query.get().is_empty() {
-                let filt_len = filtered_memo.with(|f| f.len());
-                wrap = wrap.child(action_row(vec![
-                    hint_text(
-                        format!("{filt_len} {}", u.tr("个匹配分组", "matching groups")),
-                        false,
-                    ),
-                    action_button(ActionProps {
-                        label: u.tr("清除筛选", "Clear filters"),
-                        kind: ActionKind::Ghost,
-                        small: true,
-                        on_press: Rc::new(move || query.set(String::new())),
-                        ..Default::default()
-                    }),
-                ]));
-            }
-            wrap.into_element()
+            move || (u.chinese.get(), dark())
+        });
+        dynamic(move || {
+            let _ = top_lang.get();
+            untracked(|| {
+                let u = ui_top.clone();
+                let search = search_field(
+                    Some("proxies-search"),
+                    Some(u.t("搜索节点或策略组", "Search nodes or groups")),
+                    query,
+                    u.tr("搜索节点或策略组", "Search nodes or groups"),
+                    false,
+                    None,
+                );
+                let match_suffix = u.tr("个匹配分组", "matching groups");
+                let clear_lbl = u.tr("清除筛选", "Clear filters");
+                view()
+                    .gap(px(spacing::SM))
+                    .child(search)
+                    .child(when(
+                        move || !query.with(String::is_empty),
+                        move || {
+                            let ms = match_suffix.clone();
+                            let cl = clear_lbl.clone();
+                            action_row(vec![
+                                text(move || format!("{} {ms}", filtered_memo.with(Vec::len)))
+                                    .text_size(px(font_note()))
+                                    .line_height(px(18.0))
+                                    .text_color(Palette::MUTED)
+                                    .into_element(),
+                                action_button(ActionProps {
+                                    label: cl,
+                                    kind: ActionKind::Ghost,
+                                    small: true,
+                                    on_press: Rc::new(move || query.set(String::new())),
+                                    ..Default::default()
+                                }),
+                            ])
+                        },
+                    ))
+                    .into_element()
+            })
         })
     };
 
-    let build_workspace: Rc<dyn Fn() -> AnyElement> = {
+    let ws_structure = computed({
+        let u = ui.clone();
+        move || {
+            let l = layout.get();
+            (
+                l.master_detail,
+                l.gap.to_bits(),
+                l.collection.to_bits(),
+                u.chinese.get(),
+                dark(),
+            )
+        }
+    });
+
+    let workspace = {
         let ui_ws = ui;
         let has_group_arg = group_key_arg.is_some();
-        Rc::new(move || {
-            let u = ui_ws.clone();
-            let l = layout.get();
-            let desktop = is_desktop();
-            let all_groups = groups_memo.get();
-            let filtered = filtered_memo.get();
-            let sel_g = selected_group_memo.get();
-            let pending_reqs = u.client.pending_requests();
+        dynamic(move || {
+            let (master_detail, gap_bits, collection_bits, _zh, _is_dark) = ws_structure.get();
+            let gap = f32::from_bits(gap_bits);
+            let collection_w = f32::from_bits(collection_bits);
 
-            let show_left_list = !(has_group_arg && !l.master_detail);
-            let show_right_panel = has_group_arg || l.master_detail;
+            untracked(|| {
+                let u = ui_ws.clone();
+                let desktop = is_desktop();
+                let show_left_list = !(has_group_arg && !master_detail);
+                let show_right_panel = has_group_arg || master_detail;
 
-            let mut ws = view()
-                .test_id(if desktop {
-                    "desktop-proxy-workspace"
-                } else {
-                    "proxy-workspace"
-                })
-                .flex_1()
-                .min_h_0()
-                .flex_row()
-                .gap(px(if l.master_detail { l.gap } else { 0.0 }));
-
-            if show_left_list {
-                let total_f = filtered.len();
-                let mut left_items = Vec::new();
-                if total_f == 0 {
-                    left_items.push(empty_state(
-                        IconName::Layers,
-                        if query.get().is_empty() {
-                            u.tr(
-                                "添加并启用订阅后即可选择节点",
-                                "Add and activate a subscription to select nodes",
-                            )
-                        } else {
-                            u.tr(
-                                "没有匹配的分组。清除筛选后查看全部。",
-                                "No matching groups. Clear filters to see all.",
-                            )
-                        },
-                        None,
-                        None,
-                    ));
-                } else {
-                    for (idx, g) in filtered.iter().enumerate() {
-                        let is_active = sel_g.as_ref().is_some_and(|s| s.name == g.name);
-                        let eff = effective_group_proxy(
-                            g,
-                            pending_group_selection(&pending_reqs, &g.name),
-                        );
-                        let sel_lbl = optimistic_selected(
-                            selected_member(g),
-                            pending_group_selection(&pending_reqs, &g.name),
-                        )
-                        .unwrap_or_else(|| u.tr("未选择", "Not selected"));
-                        let g_count = group_members(&all_groups, g).len();
-                        let title_lbl = if g.name.eq_ignore_ascii_case("GLOBAL") {
-                            u.tr("全局节点", "Global nodes")
-                        } else {
-                            g.name.clone()
-                        };
-
-                        let u_ch = u.clone();
-                        let gn_ch = g.name.clone();
-                        let is_md = l.master_detail;
-                        let mut row_b = view()
-                            .role(AccessibilityRole::Button)
-                            .test_id(&format!(
-                                "{}group-{}",
-                                if is_md { "desktop-" } else { "" },
-                                g.name
-                            ))
-                            .label(g.name.clone())
-                            .min_h(px(control_row() + spacing::SM))
-                            .px(px(spacing::MD))
-                            .py(px(10.0))
-                            .flex_row()
-                            .items_center()
-                            .gap(px(spacing::MD))
-                            .on_press(move || {
-                                active_group.set(gn_ch.clone());
-                                if !has_group_arg && !is_md {
-                                    u_ch.navigate(Page::ProxyGroup, Some(&gn_ch));
-                                }
-                            })
-                            .child(icon(
-                                if g.name.eq_ignore_ascii_case("GLOBAL") {
-                                    IconName::Network
-                                } else {
-                                    IconName::Layers
-                                },
-                                17.0,
-                                if is_md && is_active {
-                                    Palette::ACCENT
-                                } else {
-                                    Palette::MUTED
-                                },
-                            ))
-                            .child(
-                                view()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.0))
-                                    .child(
-                                        text(title_lbl)
-                                            .number_of_lines(1)
-                                            .text_size(px(font_sm()))
-                                            .line_height(px(20.0))
-                                            .font_weight(if is_active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .text_color(Palette::TEXT),
-                                    )
-                                    .child(
-                                        text(format!(
-                                            "{} · {}",
-                                            group_mode_label(&eff, &u),
-                                            sel_lbl
-                                        ))
-                                        .number_of_lines(1)
-                                        .text_size(px(12.0))
-                                        .line_height(px(16.0))
-                                        .text_color(Palette::MUTED),
-                                    ),
-                            )
-                            .child(
-                                text(g_count.to_string())
-                                    .text_size(px(12.0))
-                                    .line_height(px(16.0))
-                                    .tabular_nums()
-                                    .text_color(Palette::MUTED),
-                            );
-
-                        if !is_md {
-                            row_b = row_b.child(icon(IconName::ChevronRight, 16.0, Palette::FAINT));
-                        }
-                        if is_md {
-                            row_b = row_b
-                                .rounded(px(radius_md()))
-                                .border_curve(BorderCurve::Continuous)
-                                .border_1()
-                                .border_color(if is_active {
-                                    Palette::BORDER
-                                } else {
-                                    AdaptiveColor::new(
-                                        hsla(0.0, 0.0, 0.0, 0.0),
-                                        hsla(0.0, 0.0, 0.0, 0.0),
-                                    )
-                                })
-                                .bg(if is_active {
-                                    Palette::PANEL
-                                } else {
-                                    AdaptiveColor::new(
-                                        hsla(0.0, 0.0, 0.0, 0.0),
-                                        hsla(0.0, 0.0, 0.0, 0.0),
-                                    )
-                                });
-                            if is_active {
-                                row_b = apply_finish(row_b, FinishKind::Card);
-                            }
-                        } else if idx + 1 < total_f {
-                            row_b = row_b.border_b_1().border_color(Palette::LINE);
-                        }
-                        if !(is_md && is_active) {
-                            row_b = row_b.hover(|s| s.bg(Palette::hover()));
-                        }
-                        left_items.push(row_b.into_element());
-                    }
-                }
-
-                let mut left_box = scroll()
-                    .test_id("desktop-proxy-groups")
-                    .min_w_0()
-                    .min_h_0()
-                    .border_1()
-                    .border_color(if l.master_detail {
-                        Palette::LINE
+                let mut ws = view()
+                    .test_id(if desktop {
+                        "desktop-proxy-workspace"
                     } else {
-                        Palette::BORDER
+                        "proxy-workspace"
                     })
-                    .rounded(px(radius_card()))
-                    .border_curve(BorderCurve::Continuous)
-                    .bg(if l.master_detail {
-                        Palette::INSET
-                    } else {
-                        Palette::PANEL
-                    })
-                    .overflow_hidden()
-                    .child(
-                        view()
-                            .p(px(if l.master_detail { spacing::XS } else { 0.0 }))
-                            .children(left_items),
-                    );
-                if l.master_detail {
-                    left_box = left_box.w(px(l.collection));
-                    left_box = apply_finish(left_box, FinishKind::Inset);
-                } else {
-                    left_box = left_box.flex_1();
-                    left_box = apply_finish(left_box, FinishKind::Card);
-                }
-                ws = ws.child(left_box);
-            }
-
-            if show_right_panel {
-                let mut right_col = view()
-                    .test_id("proxy-members-panel")
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
-                    .gap(px(spacing::SM));
+                    .flex_row()
+                    .gap(px(if master_detail { gap } else { 0.0 }));
 
-                if let Some(ref target) = sel_g {
-                    let eff = effective_group_proxy(
-                        target,
-                        pending_group_selection(&pending_reqs, &target.name),
-                    );
-                    let m_count = group_members(&all_groups, target).len();
-                    let hdr_title = format!("{} · {}", target.name, group_mode_label(&eff, &u));
-                    let hdr_meta = format!("{m_count} {}", u.t("个节点", "nodes"));
+                if show_left_list {
+                    let u_left = u.clone();
+                    let left_rows = dynamic(move || {
+                        let u = u_left.clone();
+                        let all_groups = groups_memo.get();
+                        let filtered = filtered_memo.get();
+                        let sel_name = target_group_name.get();
+                        let pending_reqs = u.client.pending_requests();
+                        let total_f = filtered.len();
+                        let mut left_items = Vec::new();
+                        if total_f == 0 {
+                            left_items.push(empty_state(
+                                IconName::Layers,
+                                if query.with(String::is_empty) {
+                                    u.tr(
+                                        "添加并启用订阅后即可选择节点",
+                                        "Add and activate a subscription to select nodes",
+                                    )
+                                } else {
+                                    u.tr(
+                                        "没有匹配的分组。清除筛选后查看全部。",
+                                        "No matching groups. Clear filters to see all.",
+                                    )
+                                },
+                                None,
+                                None,
+                            ));
+                        } else {
+                            for (idx, g) in filtered.iter().enumerate() {
+                                let is_active = sel_name.as_deref() == Some(g.name.as_str());
+                                let eff = effective_group_proxy(
+                                    g,
+                                    pending_group_selection(&pending_reqs, &g.name),
+                                );
+                                let sel_lbl = optimistic_selected(
+                                    selected_member(g),
+                                    pending_group_selection(&pending_reqs, &g.name),
+                                )
+                                .unwrap_or_else(|| u.tr("未选择", "Not selected"));
+                                let g_count = group_members(&all_groups, g).len();
+                                let title_lbl = if g.name.eq_ignore_ascii_case("GLOBAL") {
+                                    u.tr("全局节点", "Global nodes")
+                                } else {
+                                    g.name.clone()
+                                };
 
-                    let test_busy = !testing_group.get().is_empty();
-                    let prox_has = u.client.domains().has(&[DomainName::Proxies]);
-                    let prox_err = !u.client.domain_error(&[DomainName::Proxies]).is_empty();
-                    let prox_fresh = u.client.domains().fresh_domains(&[DomainName::Proxies]);
-                    let sel_pending = u.client.is_pending("proxies.select")
-                        || u.client.is_pending("proxies.unfix");
-                    let test_disabled =
-                        !prox_has || prox_err || (!prox_fresh && !sel_pending) || test_busy;
-
-                    let u_test = u.clone();
-                    let t_name = target.name.clone();
-                    let al_t = alive.clone();
-
-                    let u_cp = u.clone();
-                    let cp_text =
-                        format!("{}\n{}", target.name, selected_member(target).unwrap_or(""));
-                    let cp_notice = u.tr("已复制", "Copied");
-
-                    right_col = right_col
-                        .child(section_header(hdr_title, Some(&hdr_meta), None))
-                        .child(action_row(vec![
-                            action_button(ActionProps {
-                                label: u.tr("测速当前分组", "Test group"),
-                                icon: Some(IconName::Zap),
-                                kind: ActionKind::Secondary,
-                                small: true,
-                                loading: test_busy,
-                                disabled: test_disabled,
-                                on_press: Rc::new(move || {
-                                    let c = u_test.client.clone();
-                                    let gn = t_name.clone();
-                                    let al = al_t.clone();
-                                    let c_s = c.clone();
-                                    testing_group.set(gn.clone());
-                                    c_s.spawn_task(async move {
-                                        let _ = c
-                                            .run("proxies.testGroup", json!({ "group": gn }))
-                                            .await;
-                                        if al.get() {
-                                            testing_group.set(String::new());
+                                let u_ch = u.clone();
+                                let gn_ch = g.name.clone();
+                                let mut row_b = view()
+                                    .role(AccessibilityRole::Button)
+                                    .test_id(&format!(
+                                        "{}group-{}",
+                                        if master_detail { "desktop-" } else { "" },
+                                        g.name
+                                    ))
+                                    .label(g.name.clone())
+                                    .min_h(px(control_row() + spacing::SM))
+                                    .px(px(spacing::MD))
+                                    .py(px(10.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(spacing::MD))
+                                    .on_press(move || {
+                                        active_group.set(gn_ch.clone());
+                                        if !has_group_arg && !master_detail {
+                                            u_ch.navigate(Page::ProxyGroup, Some(&gn_ch));
                                         }
-                                    });
-                                }),
-                                ..Default::default()
-                            }),
-                            action_button(ActionProps {
-                                label: u.tr("复制分组与节点", "Copy group and node"),
-                                kind: ActionKind::Secondary,
-                                small: true,
-                                on_press: Rc::new(move || copy_text(&u_cp, &cp_text, &cp_notice)),
-                                ..Default::default()
-                            }),
-                        ]));
+                                    })
+                                    .child(icon(
+                                        if g.name.eq_ignore_ascii_case("GLOBAL") {
+                                            IconName::Network
+                                        } else {
+                                            IconName::Layers
+                                        },
+                                        17.0,
+                                        if master_detail && is_active {
+                                            Palette::ACCENT
+                                        } else {
+                                            Palette::MUTED
+                                        },
+                                    ))
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(2.0))
+                                            .child(
+                                                text(title_lbl)
+                                                    .number_of_lines(1)
+                                                    .text_size(px(font_sm()))
+                                                    .line_height(px(20.0))
+                                                    .font_weight(if is_active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(Palette::TEXT),
+                                            )
+                                            .child(
+                                                text(format!(
+                                                    "{} · {}",
+                                                    group_mode_label(&eff, &u),
+                                                    sel_lbl
+                                                ))
+                                                .number_of_lines(1)
+                                                .text_size(px(12.0))
+                                                .line_height(px(16.0))
+                                                .text_color(Palette::MUTED),
+                                            ),
+                                    )
+                                    .child(
+                                        text(g_count.to_string())
+                                            .text_size(px(12.0))
+                                            .line_height(px(16.0))
+                                            .tabular_nums()
+                                            .text_color(Palette::MUTED),
+                                    );
 
-                    if test_busy {
-                        right_col = right_col.child(hint_text(
-                            u.tr(
-                                "正在测速，保留上次结果。",
-                                "Testing; previous results remain visible.",
-                            ),
-                            false,
-                        ));
-                    }
-                    if !query.get().is_empty() && !filtered.iter().any(|g| g.name == target.name) {
-                        right_col = right_col.child(hint_text(
-                            u.tr(
-                                "当前分组不在筛选结果中，选择保持不变。",
-                                "The selected group is outside the filter. Selection is unchanged.",
-                            ),
-                            false,
-                        ));
-                    }
+                                if !master_detail {
+                                    row_b = row_b.child(icon(
+                                        IconName::ChevronRight,
+                                        16.0,
+                                        Palette::FAINT,
+                                    ));
+                                }
+                                if master_detail {
+                                    row_b = row_b
+                                        .rounded(px(radius_md()))
+                                        .border_curve(BorderCurve::Continuous)
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            Palette::BORDER
+                                        } else {
+                                            AdaptiveColor::new(
+                                                hsla(0.0, 0.0, 0.0, 0.0),
+                                                hsla(0.0, 0.0, 0.0, 0.0),
+                                            )
+                                        })
+                                        .bg(if is_active {
+                                            Palette::PANEL
+                                        } else {
+                                            AdaptiveColor::new(
+                                                hsla(0.0, 0.0, 0.0, 0.0),
+                                                hsla(0.0, 0.0, 0.0, 0.0),
+                                            )
+                                        });
+                                    if is_active {
+                                        row_b = apply_finish(row_b, FinishKind::Card);
+                                    }
+                                } else if idx + 1 < total_f {
+                                    row_b = row_b.border_b_1().border_color(Palette::LINE);
+                                }
+                                if !(master_detail && is_active) {
+                                    row_b = row_b.hover(|s| s.bg(Palette::hover()));
+                                }
+                                left_items.push(row_b.into_element());
+                            }
+                        }
+                        view()
+                            .p(px(if master_detail { spacing::XS } else { 0.0 }))
+                            .children(left_items)
+                            .into_element()
+                    });
 
-                    right_col =
-                        right_col.child(proxy_members_list(u.clone(), target.name.clone(), query));
-                } else {
-                    let msg = if !active_group.get().is_empty() {
-                        u.tr(
-                            "此分组已移除，请返回选择其他分组。",
-                            "This group was removed. Return to choose another.",
-                        )
+                    let mut left_box = scroll()
+                        .test_id("desktop-proxy-groups")
+                        .min_w_0()
+                        .min_h_0()
+                        .border_1()
+                        .border_color(if master_detail {
+                            Palette::LINE
+                        } else {
+                            Palette::BORDER
+                        })
+                        .rounded(px(radius_card()))
+                        .border_curve(BorderCurve::Continuous)
+                        .bg(if master_detail {
+                            Palette::INSET
+                        } else {
+                            Palette::PANEL
+                        })
+                        .overflow_hidden()
+                        .child(left_rows);
+                    if master_detail {
+                        left_box = left_box.w(px(collection_w));
+                        left_box = apply_finish(left_box, FinishKind::Inset);
                     } else {
-                        u.tr("选择分组查看节点", "Select a group to view nodes")
-                    };
-                    right_col = right_col.child(empty_state(IconName::Layers, msg, None, None));
+                        left_box = left_box.flex_1();
+                        left_box = apply_finish(left_box, FinishKind::Card);
+                    }
+                    ws = ws.child(left_box);
                 }
-                ws = ws.child(right_col);
-            }
 
-            ws.into_element()
+                if show_right_panel {
+                    let u_hdr = u.clone();
+                    let al_hdr = alive.clone();
+                    let right_header = dynamic(move || {
+                        let u = u_hdr.clone();
+                        let Some(target) = selected_group_memo.get() else {
+                            return view().into_element();
+                        };
+                        let all_groups = groups_memo.get();
+                        let filtered = filtered_memo.get();
+                        let pending_reqs = u.client.pending_requests();
+                        let eff = effective_group_proxy(
+                            &target,
+                            pending_group_selection(&pending_reqs, &target.name),
+                        );
+                        let m_count = group_members(&all_groups, &target).len();
+                        let hdr_title = format!("{} · {}", target.name, group_mode_label(&eff, &u));
+                        let hdr_meta = format!("{m_count} {}", u.t("个节点", "nodes"));
+
+                        let test_busy = !testing_group.with(String::is_empty);
+                        let prox_has = u.client.domains().has(&[DomainName::Proxies]);
+                        let prox_err = !u.client.domain_error(&[DomainName::Proxies]).is_empty();
+                        let prox_fresh = u.client.domains().fresh_domains(&[DomainName::Proxies]);
+                        let sel_pending = u.client.is_pending("proxies.select")
+                            || u.client.is_pending("proxies.unfix");
+                        let test_disabled =
+                            !prox_has || prox_err || (!prox_fresh && !sel_pending) || test_busy;
+
+                        let u_test = u.clone();
+                        let t_name = target.name.clone();
+                        let al_t = al_hdr.clone();
+
+                        let u_cp = u.clone();
+                        let cp_text = format!(
+                            "{}\n{}",
+                            target.name,
+                            selected_member(&target).unwrap_or("")
+                        );
+                        let cp_notice = u.tr("已复制", "Copied");
+
+                        let mut col = view()
+                            .gap(px(spacing::SM))
+                            .child(section_header(hdr_title, Some(&hdr_meta), None))
+                            .child(action_row(vec![
+                                action_button(ActionProps {
+                                    label: u.tr("测速当前分组", "Test group"),
+                                    icon: Some(IconName::Zap),
+                                    kind: ActionKind::Secondary,
+                                    small: true,
+                                    loading: test_busy,
+                                    disabled: test_disabled,
+                                    on_press: Rc::new(move || {
+                                        let c = u_test.client.clone();
+                                        let gn = t_name.clone();
+                                        let al = al_t.clone();
+                                        let c_s = c.clone();
+                                        testing_group.set(gn.clone());
+                                        c_s.spawn_task(async move {
+                                            let _ = c
+                                                .run("proxies.testGroup", json!({ "group": gn }))
+                                                .await;
+                                            if al.get() {
+                                                testing_group.set(String::new());
+                                            }
+                                        });
+                                    }),
+                                    ..Default::default()
+                                }),
+                                action_button(ActionProps {
+                                    label: u.tr("复制分组与节点", "Copy group and node"),
+                                    kind: ActionKind::Secondary,
+                                    small: true,
+                                    on_press: Rc::new(move || {
+                                        copy_text(&u_cp, &cp_text, &cp_notice)
+                                    }),
+                                    ..Default::default()
+                                }),
+                            ]));
+
+                        if test_busy {
+                            col = col.child(hint_text(
+                                u.tr(
+                                    "正在测速，保留上次结果。",
+                                    "Testing; previous results remain visible.",
+                                ),
+                                false,
+                            ));
+                        }
+                        if !query.with(String::is_empty)
+                            && !filtered.iter().any(|g| g.name == target.name)
+                        {
+                            col = col.child(hint_text(
+                                u.tr(
+                                    "当前分组不在筛选结果中，选择保持不变。",
+                                    "The selected group is outside the filter. Selection is unchanged.",
+                                ),
+                                false,
+                            ));
+                        }
+                        col.into_element()
+                    });
+
+                    // Mount virtual `proxy_members_list` persistently per selected group name.
+                    let u_mem = u.clone();
+                    let right_list = dynamic(move || {
+                        let gname_opt = target_group_name.get();
+                        untracked(|| {
+                            if let Some(gname) = gname_opt {
+                                proxy_members_list(u_mem.clone(), gname, query)
+                            } else {
+                                let msg = if !active_group.with_untracked(String::is_empty) {
+                                    u_mem.tr(
+                                        "此分组已移除，请返回选择其他分组。",
+                                        "This group was removed. Return to choose another.",
+                                    )
+                                } else {
+                                    u_mem.tr("选择分组查看节点", "Select a group to view nodes")
+                                };
+                                empty_state(IconName::Layers, msg, None, None)
+                            }
+                        })
+                    });
+
+                    let right_col = view()
+                        .test_id("proxy-members-panel")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .gap(px(spacing::SM))
+                        .child(right_header)
+                        .child(view().flex_1().min_h_0().child(right_list));
+                    ws = ws.child(right_col);
+                }
+
+                ws.into_element()
+            })
         })
     };
 
-    dynamic(move || {
-        let l = layout.get();
-        view()
-            .flex_1()
-            .min_h_0()
-            .p(px(l.inset))
-            .gap(px(spacing::MD))
-            .child(dynamic({
-                let bt = build_top_search.clone();
-                move || bt()
-            }))
-            .child(dynamic({
-                let bw = build_workspace.clone();
-                move || bw()
-            }))
-            .into_element()
-    })
-    .into_element()
+    view()
+        .flex_1()
+        .min_h_0()
+        .p(move || px(layout.get().inset))
+        .gap(px(spacing::MD))
+        .child(top_search)
+        .child(workspace)
+        .into_element()
 }
 
 pub fn proxies_page() -> AnyElement {
