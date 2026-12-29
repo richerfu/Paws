@@ -82,7 +82,7 @@ ownership, configuration revisions, disposal and acceptance requirements.
 ### Prerequisites
 
 - macOS with DevEco Studio and the HarmonyOS SDK installed.
-- Rust 1.90 or a compatible newer toolchain.
+- Rust 1.91 or a compatible newer toolchain.
 - [`ohrs`](https://github.com/ohos-rs/ohos-rs) available in `PATH`.
 - `hvigorw` and `hdc`; the packaging scripts can use the copies bundled with
   DevEco Studio.

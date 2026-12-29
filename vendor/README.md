@@ -1,8 +1,8 @@
 # Native engine integrations
 
-All meow-rs packages use the unmodified `v0.30.0` Git revision
-[`8e4e948464656380f46f3a98cb168fc35d7708db`](https://github.com/meow-rs/meow-rs/commit/8e4e948464656380f46f3a98cb168fc35d7708db),
-reported as `0.30.0`.
+All meow-rs packages use the unmodified `v0.34.1` Git revision
+[`5ace53975cb654b8d26b7359bbe7390cb2c7ef61`](https://github.com/meow-rs/meow-rs/commit/5ace53975cb654b8d26b7359bbe7390cb2c7ef61),
+reported as `0.34.1`.
 
 There are no meow-rs copies in this directory and no Cargo patch table. The
 nine former `meow-*` forks have been removed. OpenHarmony socket protection,

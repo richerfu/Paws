@@ -653,9 +653,35 @@ pub(super) fn patch_geox_url(root: &mut Mapping) {
     root.insert(key, Value::Mapping(geox));
 }
 
+// Meow confines databases and provider caches to the runtime YAML directory.
+pub const RUNTIME_GEODATA_DIR: &str = "runtime/geodata";
+
+/// Both the UI seeder and VPN process can be first to open the store. Move
+/// existing databases together on the same filesystem without copying a live
+/// memory map or overwriting a newer seed.
+pub fn prepare_geodata_dir(store_root: &Path) -> std::io::Result<PathBuf> {
+    let dir = store_root.join(RUNTIME_GEODATA_DIR);
+    if !dir.try_exists()? {
+        let previous = store_root.join("geodata");
+        if previous.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            fs::create_dir_all(store_root.join("runtime"))?;
+            if let Err(error) = fs::rename(previous, &dir) {
+                if !dir.is_dir() {
+                    return Err(error);
+                }
+            }
+        } else {
+            fs::create_dir_all(&dir)?;
+        }
+    }
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::other("invalid runtime geodata directory"));
+    }
+    Ok(dir)
+}
+
 pub(super) fn patch_geodata_paths(root: &mut Mapping, store_root: &Path) -> Result<(), PawsError> {
-    let geodata_dir = store_root.join("geodata");
-    fs::create_dir_all(&geodata_dir).map_err(io_error)?;
+    let geodata_dir = prepare_geodata_dir(store_root).map_err(io_error)?;
     let key = value_key("geodata");
     root.remove(&key);
     let mut geodata = Mapping::new();
@@ -695,7 +721,7 @@ pub(super) fn prune_unavailable_default_subscription_rules(root: &mut Mapping, s
         return;
     }
 
-    let geodata_dir = store_root.join("geodata");
+    let geodata_dir = store_root.join(RUNTIME_GEODATA_DIR);
     let geosite_available = file_has_content(&geodata_dir.join("geosite.dat"));
     let geoip_available = file_has_content(&geodata_dir.join("Country.mmdb"));
     rules.retain(|rule| {

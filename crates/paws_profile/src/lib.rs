@@ -269,7 +269,7 @@ impl ProfileStore {
         fs::create_dir_all(root.join("runtime")).map_err(io_error)?;
         fs::create_dir_all(root.join("runtime/providers/proxy")).map_err(io_error)?;
         fs::create_dir_all(root.join("runtime/providers/rule")).map_err(io_error)?;
-        fs::create_dir_all(root.join("geodata")).map_err(io_error)?;
+        prepare_geodata_dir(&root).map_err(io_error)?;
 
         let index_path = root.join("profiles.json");
         let index_exists = match fs::symlink_metadata(&index_path) {
@@ -1643,7 +1643,7 @@ impl ProfileStore {
         ]
         .into_iter()
         .map(|(file_name, label)| {
-            let path = self.root.join("geodata").join(file_name);
+            let path = self.root.join(RUNTIME_GEODATA_DIR).join(file_name);
             let metadata = path.metadata().ok().filter(std::fs::Metadata::is_file);
             GeodataFileSummary {
                 name: label.to_owned(),

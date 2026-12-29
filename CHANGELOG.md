@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Upgrade meow-rs to 0.34.1 and raise the minimum Rust version to 1.91.
 - Restore the Paws product name and 1.2.0 application version metadata.
 - Reintegrate multi-engine settings, connection diagnostics, automatic recovery,
   and local/WebDAV backup into the 1.2.0 navigation and shadcn components.

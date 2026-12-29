@@ -1,3 +1,5 @@
+mod common;
+
 use paws_app::{AppRequest, Application};
 use serde_json::json;
 use std::os::{fd::AsRawFd, unix::net::UnixDatagram};
@@ -49,6 +51,7 @@ async fn subscription_commands_restart_only_for_changed_active_configuration() {
         }
     });
 
+    common::install_bundled_test_geodata(&root);
     let mut store = paws_profile::ProfileStore::open(root.clone()).unwrap();
     let profile = store
         .import_profile_content_with_subscription_metadata(

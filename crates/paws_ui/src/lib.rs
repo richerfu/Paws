@@ -3,7 +3,7 @@ use napi_ohos::{bindgen_prelude::Object, Env, Error, Result, Status};
 use ohos_resource_manager_binding::ResourceManager;
 use paws_model::RuntimeMode;
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{fs, io};
 
 // This cdylib is the platform binding; NSH owns all view rendering.
@@ -317,8 +317,7 @@ pub fn seed_geodata_from_rawfiles<'a>(
             "PAWS_HOME is not configured before geodata seed".to_owned(),
         )
     })?;
-    let geodata_dir = PathBuf::from(home_dir).join("geodata");
-    fs::create_dir_all(&geodata_dir).map_err(io_to_napi)?;
+    let geodata_dir = paws_core::prepare_geodata_dir(Path::new(&home_dir)).map_err(io_to_napi)?;
 
     let resource_manager = ResourceManager::new(env, resource_manager);
     let raw_dir = resource_manager

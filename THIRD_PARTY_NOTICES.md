@@ -51,9 +51,9 @@ See `docs/native-engines-build.md` for source revisions and build commands.
 Redistribution of a HAP containing `libsingbox.so` must include the matching
 sing-box source, bridge source, and GPL-3.0-or-later license notice.
 
-The Rust native engine uses unmodified [meow-rs `v0.30.0`
-(`8e4e948464656380f46f3a98cb168fc35d7708db`)](https://github.com/meow-rs/meow-rs/commit/8e4e948464656380f46f3a98cb168fc35d7708db)
-under the MIT license, reported as `0.30.0`. All former meow-rs vendor copies and
+The Rust native engine uses unmodified [meow-rs `v0.34.1`
+(`5ace53975cb654b8d26b7359bbe7390cb2c7ef61`)](https://github.com/meow-rs/meow-rs/commit/5ace53975cb654b8d26b7359bbe7390cb2c7ef61)
+under the MIT license, reported as `0.34.1`. All former meow-rs vendor copies and
 Cargo patches have been removed; see [vendor/README.md](vendor/README.md).
 The GeoSite category decoder in `paws_engine_go` is adapted from meow-rs.
 Its original MIT notice is included at
