@@ -150,6 +150,16 @@ pub fn status_colors(tone: StatusTone) -> StatusColors {
     }
 }
 
+pub mod motion {
+    pub fn feedback() -> f32 {
+        if nsh_core::prelude::reduce_motion() {
+            0.0
+        } else {
+            120.0
+        }
+    }
+}
+
 pub mod spacing {
     pub const XXS: f32 = 2.0;
     pub const XS: f32 = 4.0;
@@ -227,7 +237,7 @@ pub fn control_select() -> f32 {
 }
 
 pub fn control_segment() -> f32 {
-    if pointer() { 30.0 } else { 36.0 }
+    if pointer() { 30.0 } else { 40.0 }
 }
 
 pub fn control_segment_small() -> f32 {
@@ -263,7 +273,7 @@ pub fn hit_slop(size: f32) -> f32 {
     if pointer() {
         0.0
     } else {
-        ((44.0 - size) / 2.0).max(0.0)
+        ((48.0 - size) / 2.0).max(0.0)
     }
 }
 
@@ -300,7 +310,7 @@ pub fn font_xxl() -> f32 {
 }
 
 pub fn use_wide_popover() -> bool {
-    !pointer() && window().width.0 >= 768.0
+    idiom() == nsh_core::platform::Idiom::Pad && window().width.0 >= 768.0
 }
 
 /// Paws theme tokens registered into `Root::new` so `nsh_base` components

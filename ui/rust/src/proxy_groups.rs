@@ -72,7 +72,7 @@ pub fn primary_selected_group(groups: &[ProxyGroup]) -> Option<&ProxyGroup> {
     };
     let visible: Vec<&ProxyGroup> = groups
         .iter()
-        .filter(|g| g.name.to_ascii_uppercase() != "GLOBAL")
+        .filter(|g| !g.name.eq_ignore_ascii_case("GLOBAL"))
         .collect();
     visible
         .iter()
@@ -98,7 +98,7 @@ pub fn primary_selected_group_leaf(groups: &[ProxyGroup]) -> Option<&str> {
 }
 
 pub fn group_members<'a>(groups: &[ProxyGroup], group: &'a ProxyGroup) -> Vec<&'a Proxy> {
-    if group.name.to_ascii_uppercase() != "GLOBAL" {
+    if !group.name.eq_ignore_ascii_case("GLOBAL") {
         return group.proxies.iter().collect();
     }
     let group_names: BTreeSet<&str> = groups.iter().map(|g| g.name.as_str()).collect();

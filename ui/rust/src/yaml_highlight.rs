@@ -160,13 +160,13 @@ fn highlight_yaml_line(
     let indent = leading_spaces(line);
     let trimmed = line[indent..].trim_end();
 
-    if let LineState::BlockScalar { min_indent } = state {
-        if trimmed.is_empty() || indent >= min_indent.max(1) {
-            if !trimmed.is_empty() {
-                out.push((indent..line.len(), EditorToken::String));
-            }
-            return (out, state);
+    if let LineState::BlockScalar { min_indent } = state
+        && (trimmed.is_empty() || indent >= min_indent.max(1))
+    {
+        if !trimmed.is_empty() {
+            out.push((indent..line.len(), EditorToken::String));
         }
+        return (out, state);
     }
 
     if trimmed.is_empty() {

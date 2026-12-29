@@ -195,7 +195,6 @@ pub struct ResourceIntent {
 }
 
 pub type LeaveGuardFn = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = bool>>>>;
-pub type SyncGuardFn = Rc<dyn Fn() -> bool>;
 
 #[derive(Clone)]
 pub struct LeaveRegistration {
@@ -229,6 +228,7 @@ pub struct AppContext {
     pub import_consumed: Rc<Cell<u64>>,
     pub resource_intent: Signal<Option<ResourceIntent>>,
     pub resource_consumed: Rc<Cell<u64>>,
+    pub log_history: Signal<bool>,
     pub log_recording: Signal<bool>,
     pub log_recording_intent: Signal<u64>,
     pub layout: Memo<WorkspaceLayout>,
@@ -304,16 +304,6 @@ impl AppContext {
 
     pub fn before_leave_async(&self, owner: Route, guard: LeaveGuardFn) -> LeaveRegistration {
         (self.register_before_leave)(owner, guard)
-    }
-
-    pub fn before_leave_sync(&self, owner: Route, guard: SyncGuardFn) -> LeaveRegistration {
-        self.before_leave_async(
-            owner,
-            Rc::new(move || {
-                let ok = guard();
-                Box::pin(async move { ok })
-            }),
-        )
     }
 }
 
@@ -564,5 +554,5 @@ pub fn chinese_memo(client: &CoreClient) -> Memo<bool> {
 }
 
 pub fn open_external_url(url: &str) {
-    let _ = open_url(url.to_owned());
+    drop(open_url(url));
 }

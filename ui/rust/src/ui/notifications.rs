@@ -175,6 +175,12 @@ impl NotificationCenter {
     }
 }
 
+impl Default for NotificationCenter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn provide_notifications(center: NotificationCenter) {
     provide_context(center);
 }

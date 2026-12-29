@@ -8,8 +8,8 @@ use crate::converter_draft::{ConverterDraft, ConverterDraftState};
 use crate::converter_options::{CLIENT_TYPES, REMOTE_CONFIGS};
 use crate::ui::context::{copy_text, current_route_owner, use_app, use_layout, use_lifetime};
 use crate::ui::controls::{
-    ActionKind, ActionProps, ChoiceOption, FieldProps, TabOption, action_button, action_row,
-    check_box, segmented_tabs, select_menu, text_field,
+    ActionKind, ActionProps, ChoiceOption, ChoiceRow, FieldProps, SegmentWidth, TabOption,
+    action_button, action_row, check_box, segmented_tabs, select_menu, text_field,
 };
 use crate::ui::icons::IconName;
 use crate::ui::page_error::page_error;
@@ -428,7 +428,7 @@ pub fn converter_page() -> AnyElement {
         }
     });
 
-    scroll()
+    scroll().test_id("converter-scroll").mb(crate::ui::controls::keyboard_inset)
         .flex_1()
         .child(dynamic(move || {
             let (initialized, is_advanced, is_busy, overview, inset_bits, gap_bits, _zh, _is_dark) =
@@ -512,8 +512,7 @@ pub fn converter_page() -> AnyElement {
                     },
                     Some("converter-mode"),
                     false,
-                    None,
-                    false,
+                    SegmentWidth::Full,
                     false,
                 );
 
@@ -836,7 +835,7 @@ pub fn converter_page() -> AnyElement {
                                 None
                             };
                             rows.push(check_box(
-                                None,
+                                Some(&format!("converter-flag-{key_str}")),
                                 u.tr(zh, en),
                                 sub_str,
                                 move || {
@@ -860,8 +859,7 @@ pub fn converter_page() -> AnyElement {
                                     })
                                 },
                                 is_busy,
-                                true,
-                                idx + 1 < opts.len(),
+                                ChoiceRow::Inset { divider: idx + 1 < opts.len() },
                                 move |val| {
                                     ds_set.update(|cur| match key_str {
                                         "node_list" => cur.node_list = val,

@@ -337,7 +337,7 @@ impl Default for MockHostState {
                     "singBoxVersion": "1.13.21",
                     "rustVersion": "1.90.0",
                     "uiRuntime": "nsh-platform-harmonyos",
-                    "uiRuntimeVersion": "0.11.0",
+                    "uiRuntimeVersion": "nsh-platform-harmonyos-0.11.0",
                     "privacySummary": ["Paws stores configurations locally only."],
                     "exitIpServices": [
                         { "name": "ipapi.co", "documentationUrl": "https://ipapi.co/" }
@@ -801,8 +801,10 @@ impl MockHost {
         self.state.lock().unwrap().commands.clone()
     }
 
-    pub fn clear_commands(&self) {
-        self.state.lock().unwrap().commands.clear();
+    pub fn set_subscription_usage(&self, upload: u64, download: u64, total: Option<u64>) {
+        self.state.lock().unwrap().profiles["profiles"][0]["subscriptionUserInfo"] = json!({
+            "uploadBytes": upload, "downloadBytes": download, "totalBytes": total
+        });
     }
 
     pub fn set_failing_query(&self, domain: &str, fail: bool) {

@@ -831,7 +831,7 @@ impl DomainStore {
                 if req.revision > entry.fresh_target.get() {
                     entry.fresh_target.set(req.revision);
                 }
-                if !self.fresh(&[entry.interest.clone()])
+                if !self.fresh(std::slice::from_ref(&entry.interest))
                     && entry.failed_generation.get() != Some(generation)
                 {
                     entry.phase.set(DomainPhase::Loading);
@@ -1342,9 +1342,25 @@ impl DomainStore {
                 },
             );
         }
-        self.inner.profile_usage.set(usage_map);
+        if self
+            .inner
+            .profile_usage
+            .with_untracked(|old| old != &usage_map)
+        {
+            self.inner.profile_usage.set(usage_map);
+        }
+        // Local traffic counters tick independently of the provider's quota.
+        // A refreshed quota can also arrive without a config revision change.
         if self.inner.profiles_config_revision.get() == value.config_revision as i64
             && entry.has_data.get_untracked()
+            && self.with_profiles_untracked(|previous| {
+                previous.is_some_and(|old| {
+                    old.profiles.len() == parsed.profiles.len()
+                        && old.profiles.iter().zip(&parsed.profiles).all(|(a, b)| {
+                            a.id == b.id && a.subscription_user_info == b.subscription_user_info
+                        })
+                })
+            })
         {
             return Ok(());
         }
@@ -1384,7 +1400,7 @@ impl DomainStore {
                     failure = if e.is_empty() { sub_err.clone() } else { e };
                     break;
                 }
-                if !self.fresh(&[entry.interest.clone()])
+                if !self.fresh(std::slice::from_ref(&entry.interest))
                     || entry.version.get_untracked() < req.revision as i64
                 {
                     pending = true;

@@ -8,8 +8,9 @@ use crate::model::{DomainInterest, DomainName, ProxyGroup, Rule};
 
 use super::context::{use_app, use_domain_interests, use_lifetime};
 use super::controls::{
-    ActionKind, ActionProps, ChoiceOption, DialogProps, FieldProps, TabOption, action_button,
-    action_row, check_box, dialog_modal, segmented_tabs, select_menu, text_field,
+    ActionKind, ActionProps, ChoiceOption, ChoiceRow, DialogProps, FieldProps, SegmentWidth,
+    TabOption, action_button, action_row, check_box, dialog_modal, segmented_tabs, select_menu,
+    text_field,
 };
 use super::page_error::page_error;
 use super::surface::{code_block, hint_text, loading_view};
@@ -59,7 +60,7 @@ impl RuleKind {
 fn first_usable_target(groups: &[ProxyGroup]) -> String {
     groups
         .iter()
-        .find(|g| g.name.to_ascii_uppercase() != "GLOBAL")
+        .find(|g| !g.name.eq_ignore_ascii_case("GLOBAL"))
         .map(|g| g.name.clone())
         .unwrap_or_else(|| "DIRECT".to_owned())
 }
@@ -399,7 +400,7 @@ pub fn manual_rule_dialog(
         let summary = ui_body.client.domains().summary().unwrap_or_default();
         let mut tgt_opts = vec![ChoiceOption::simple("DIRECT", "DIRECT")];
         for g in &summary.groups {
-            if g.name.to_ascii_uppercase() != "GLOBAL" {
+            if !g.name.eq_ignore_ascii_case("GLOBAL") {
                 tgt_opts.push(ChoiceOption::simple(g.name.clone(), g.name.clone()));
             }
         }
@@ -431,8 +432,7 @@ pub fn manual_rule_dialog(
             },
             None,
             submitting.get(),
-            None,
-            false,
+            SegmentWidth::Full,
             false,
         );
 
@@ -553,8 +553,7 @@ pub fn manual_rule_dialog(
                 None,
                 move || disconnect.get(),
                 submitting.get(),
-                false,
-                false,
+                ChoiceRow::Plain,
                 move |next| disconnect.set(next),
             ));
         }

@@ -397,7 +397,9 @@ pub fn summary_policy_groups() -> AnyElement {
                                 kind: ActionKind::Secondary,
                                 small: true,
                                 on_press: Rc::new(move || {
-                                    u_r.client.domains().retry(Some(&[intr_r.clone()]));
+                                    u_r.client
+                                        .domains()
+                                        .retry(Some(std::slice::from_ref(&intr_r)));
                                 }),
                                 ..Default::default()
                             }));

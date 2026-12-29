@@ -17,6 +17,16 @@ fn desktop_boot_mode_switch_and_vpn_toggle() {
     app.wait_for("id:home-connection-action").unwrap();
     app.wait_for("id:mode-rule").unwrap();
 
+    let nav_node = |app: &nsh_testing::Headless| {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some("nav-profiles"))
+            .unwrap()
+            .id
+    };
+    let nav_before = nav_node(&app);
+
     // Switch routing mode to global
     app.press("id:mode-global").unwrap();
     app.wait(Duration::from_millis(60)).unwrap();
@@ -46,6 +56,7 @@ fn desktop_boot_mode_switch_and_vpn_toggle() {
         "expected vpn.start command"
     );
     app.wait_for("已连接").unwrap();
+    assert_eq!(nav_node(&app), nav_before, "status remounted sidebar tabs");
 }
 
 #[test]
@@ -226,6 +237,36 @@ fn profile_yaml_editor_find_wrap_validate_save_and_leave_guard() {
 }
 
 #[test]
+fn converter_checkbox_exposes_and_toggles_the_actual_draft_value() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+    app.wait_for("id:nav-tools").unwrap();
+    app.press("id:nav-tools").unwrap();
+    app.press("id:tool-converter").unwrap();
+    app.wait_for("id:converter-mode-advanced").unwrap();
+    app.press("id:converter-mode-advanced").unwrap();
+    let flag = "id:converter-flag-udp";
+    app.wait_for(flag).unwrap();
+    let before = app
+        .screen()
+        .accessibility_state(flag)
+        .unwrap()
+        .checked
+        .unwrap();
+    let expected = if before == nsh_core::Checked::True {
+        nsh_core::Checked::False
+    } else {
+        nsh_core::Checked::True
+    };
+    app.press(flag).unwrap();
+    app.wait(Duration::from_millis(80)).unwrap();
+    assert_eq!(
+        app.screen().accessibility_state(flag).unwrap().checked,
+        Some(expected)
+    );
+}
+
+#[test]
 fn converter_builds_subscription_url() {
     let host = MockHost::new();
     let mut app = start_phone(&host, "zh-CN");
@@ -366,6 +407,7 @@ fn diagnostics_probe_and_about_links_open_urls() {
     app.wait_for("id:settings-section-about").unwrap();
     app.press("id:settings-section-about").unwrap();
     app.wait_for("id:about-scroll").unwrap();
+    app.wait_for("nsh-platform-harmonyos 0.11.0").unwrap();
 
     app.press("id:about-source-0").unwrap();
     app.wait(Duration::from_millis(60)).unwrap();
@@ -731,6 +773,20 @@ fn phone_object_menu_navigates_and_mobile_connection_sheet_has_single_header() {
     app.wait_for("id:profiles-more").unwrap();
     app.press("id:profiles-more").unwrap();
     app.wait_for("id:open-converter").unwrap();
+    let menu_node = |app: &nsh_testing::Headless| {
+        app.screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some("open-converter"))
+            .unwrap()
+            .id
+    };
+    let original = menu_node(&app);
+    // A host refresh while reading the menu must not dismiss or remount the sheet.
+    host.push_domain_changed("config");
+    host.push_domain_changed("profiles");
+    app.wait(Duration::from_millis(220)).unwrap();
+    assert_eq!(original, menu_node(&app), "refresh remounted the menu");
     app.press("id:open-converter").unwrap();
     app.wait_for("id:converter-build").unwrap();
 
@@ -759,4 +815,513 @@ fn phone_object_menu_navigates_and_mobile_connection_sheet_has_single_header() {
         "mobile connection detail bottom sheet should render header subtitle once, texts={:?}",
         app.screen().texts()
     );
+}
+
+fn resize(app: &mut nsh_testing::Headless, width: f32, height: f32) {
+    app.set_viewport(Size {
+        width: Points(width),
+        height: Points(height),
+    })
+    .unwrap();
+}
+
+fn visible_box(app: &nsh_testing::Headless, id: &str) -> nsh_core::geometry::Bounds<Points> {
+    let layout = app
+        .screen()
+        .layout(&format!("id:{id}"))
+        .unwrap()
+        .unwrap_or_else(|| panic!("missing {id}"));
+    assert!(
+        !layout.hidden
+            && !layout.clipped
+            && layout.bounds.size.width.0 > 0.0
+            && layout.bounds.size.height.0 > 0.0,
+        "{id}: {layout:?}"
+    );
+    layout.bounds
+}
+
+#[test]
+fn subscription_import_keeps_actions_above_keyboard_and_draft_on_resize() {
+    for tablet in [false, true] {
+        let host = MockHost::new();
+        let mut app = if tablet {
+            start_tablet(&host, "zh-CN")
+        } else {
+            start_phone(&host, "zh-CN")
+        };
+        app.wait_for("id:nav-profiles").unwrap();
+        app.press("id:nav-profiles").unwrap();
+        app.press("id:add-profile").unwrap();
+        app.wait_for("id:profile-input").unwrap();
+        let local = visible_box(&app, "import-local-file");
+        let qr = visible_box(&app, "import-scan-qr");
+        let field = visible_box(&app, "profile-input");
+        assert!((local.size.width.0 - qr.size.width.0).abs() <= 1.);
+        assert!(local.size.width.0 + qr.size.width.0 >= field.size.width.0 - 16.);
+        app.type_text("id:profile-input", "https://example.com/test.yaml")
+            .unwrap();
+        app.type_text("id:profile-import-name", "Demo").unwrap();
+        app.set_environment("software keyboard", |env| {
+            env.keyboard_height = Points(300.);
+            env.safe_area.bottom = Points(24.);
+            env.safe_area.top = Points(36.);
+        })
+        .unwrap();
+        for (w, h) in if tablet {
+            [(1024., 768.), (620., 900.)]
+        } else {
+            [(390., 844.), (320., 640.)]
+        } {
+            resize(&mut app, w, h);
+            let submit = visible_box(&app, "submit-import");
+            assert!(
+                submit.origin.y.0 + submit.size.height.0 <= h - 300.,
+                "{w} {h} submit {submit:?}"
+            );
+            assert_eq!(
+                app.screen()
+                    .input_field_text("id:profile-import-name")
+                    .unwrap(),
+                Some("Demo")
+            );
+        }
+        app.press("id:submit-import").unwrap();
+        app.wait(Duration::from_millis(70)).unwrap();
+        assert_eq!(
+            host.commands()
+                .iter()
+                .filter(|cmd| cmd.command == "profiles.importUrl" && cmd.payload["name"] == "Demo")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn desktop_columns_and_toolbar_stay_reachable_across_inspector_breakpoint() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "en-US");
+    app.wait_for("id:desktop-sidebar").unwrap();
+    host.channel
+        .send(
+            "core.preferences",
+            serde_json::json!({"language":"en","theme":"system"}),
+        )
+        .unwrap();
+    app.set_environment("dark appearance", |env| {
+        env.color_scheme = nsh_core::platform::ColorScheme::Dark;
+    })
+    .unwrap();
+    // Desktop content is in an app-owned window. The platform reports its
+    // caption buttons to that window, independently of the hidden host.
+    let window = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.kind == nsh_core::ViewKind::Modal)
+        .unwrap();
+    let controls = nsh_core::geometry::Edges {
+        top: Points(48.),
+        right: Points(140.),
+        ..Default::default()
+    };
+    app.engine().control().dispatch_event(
+        window.id,
+        nsh_core::EventKind::Window,
+        nsh_core::EventPayload::Window(Box::new(nsh_core::desktop::WindowEvent::TitleBar(
+            controls,
+        ))),
+    );
+    resize(&mut app, 440., 680.);
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("Subscriptions").unwrap();
+    let title = visible_box(&app, "nav-title");
+    assert!(title.size.width.0 >= 66., "{title:?}");
+    for id in ["open-converter", "refresh-profiles", "add-profile"] {
+        let b = visible_box(&app, id);
+        assert!(b.origin.x.0 + b.size.width.0 <= 300., "{id} {b:?}");
+    }
+    assert!(!app.screen().matches("id:desktop-toggle-sidebar").unwrap());
+    app.press("id:desktop-nav-connections").unwrap();
+    app.wait_for("id:activity-table-row-conn-1").unwrap();
+    for w in [440., 672., 768., 1024., 1280.] {
+        resize(&mut app, w, 720.);
+        for split in [false, true] {
+            if split {
+                if w < 672. {
+                    continue;
+                }
+                app.press("id:activity-table-row-conn-1").unwrap();
+                app.wait_for("id:activity-detail-panel").unwrap();
+            }
+            let row = visible_box(&app, "activity-table-row-conn-1");
+            let target = visible_box(&app, "activity-table-destination-conn-1");
+            let close = visible_box(&app, "close-connection-conn-1");
+            assert!(
+                target.size.width.0 >= 100.
+                    && close.origin.x.0 >= target.origin.x.0 + target.size.width.0
+            );
+            assert!(close.origin.x.0 + close.size.width.0 <= row.origin.x.0 + row.size.width.0);
+            if split {
+                let panel = visible_box(&app, "activity-detail-panel");
+                assert!(panel.origin.x.0 >= row.origin.x.0 + row.size.width.0);
+                app.press("id:activity-detail-close").unwrap();
+            }
+        }
+    }
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|c| c.command == "connections.close")
+    );
+}
+
+#[test]
+fn pad_split_selection_stays_in_place_and_archives_have_no_live_inspector() {
+    let host = MockHost::new();
+    let mut app = start_tablet(&host, "zh-CN");
+    app.wait_for("id:desktop-sidebar").unwrap();
+    resize(&mut app, 840., 960.);
+    assert_eq!(visible_box(&app, "desktop-sidebar").size.width.0, 64.);
+    app.press("id:desktop-toggle-sidebar").unwrap();
+    assert_eq!(visible_box(&app, "desktop-sidebar").size.width.0, 232.);
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:open-profile-p1").unwrap();
+    app.press("id:open-profile-p1").unwrap();
+    app.wait_for("id:profile-detail-panel").unwrap();
+    assert!(!app.screen().matches("id:nav-back").unwrap());
+    assert!(app.screen().matches("id:add-profile").unwrap());
+    let collection = visible_box(&app, "profiles-collection");
+    let detail = visible_box(&app, "profile-detail-panel");
+    assert!(collection.size.width.0 >= 260. && detail.size.width.0 >= 340.);
+    app.press("id:desktop-nav-logs").unwrap();
+    app.wait_for("id:logs-detail-panel").unwrap();
+    app.press("id:log-12:00:01").unwrap();
+    app.press("id:logs-tab-history").unwrap();
+    app.wait_for("id:log-archives-list").unwrap();
+    assert!(!app.screen().matches("id:logs-detail-panel").unwrap());
+    assert!(!app.screen().matches("id:logs-clear").unwrap());
+    resize(&mut app, 620., 900.);
+    app.wait_for("id:log-archives-list").unwrap();
+    assert!(!app.screen().matches("id:log-detail-copy").unwrap());
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:bottom-navigation").unwrap();
+}
+
+#[test]
+fn narrow_pad_settings_back_returns_to_hub_after_switching_section_in_landscape() {
+    let host = MockHost::new();
+    let mut app = start_tablet(&host, "zh-CN");
+    app.wait_for("id:desktop-sidebar").unwrap();
+    resize(&mut app, 620., 900.);
+    app.press("id:nav-tools").unwrap();
+    app.press("id:tool-settings").unwrap();
+    app.wait_for("id:vpn-mtu").unwrap();
+    resize(&mut app, 1140., 760.);
+    app.press("id:settings-section-appearance").unwrap();
+    app.wait(Duration::from_millis(60)).unwrap();
+    assert!(
+        app.screen()
+            .selected("id:settings-section-appearance")
+            .unwrap()
+    );
+    resize(&mut app, 620., 900.);
+    app.press("id:nav-back").unwrap();
+    app.wait(Duration::from_millis(50)).unwrap();
+    assert!(app.screen().matches("id:bottom-navigation").unwrap());
+    assert!(app.screen().matches("id:tool-settings").unwrap());
+}
+
+#[test]
+fn phone_landscape_retains_tabs_and_editor_above_keyboard() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+    app.wait_for("id:bottom-navigation").unwrap();
+    resize(&mut app, 920., 420.);
+    app.wait_for("id:bottom-navigation").unwrap();
+    assert!(!app.screen().matches("id:desktop-sidebar").unwrap());
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:open-profile-p1").unwrap();
+    app.press("id:open-profile-p1").unwrap();
+    app.wait_for("id:profile-edit-yaml-detail").unwrap();
+    resize(&mut app, 360., 744.);
+    app.press("id:profile-edit-yaml-detail").unwrap();
+    app.wait_for("id:profile-yaml-editor").unwrap();
+    app.type_text("id:profile-yaml-editor", "# draft\n")
+        .unwrap();
+    app.set_environment("large text and keyboard", |env| {
+        env.keyboard_height = Points(300.);
+        env.safe_area.bottom = Points(24.);
+        env.safe_area.top = Points(32.);
+        env.font_scale = 1.3;
+    })
+    .unwrap();
+    for find in [false, true] {
+        if find {
+            app.press("id:editor-find").unwrap();
+            app.wait_for("id:editor-search").unwrap();
+            app.type_text("id:editor-search", "draft").unwrap();
+        }
+        let editor = visible_box(&app, "profile-yaml-editor");
+        let footer = visible_box(&app, "editor-status");
+        assert!(editor.size.height.0 >= 80., "{editor:?}");
+        assert!(editor.origin.y.0 + editor.size.height.0 <= footer.origin.y.0);
+        assert!(footer.origin.y.0 + footer.size.height.0 <= 444.);
+    }
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|cmd| cmd.command == "profiles.save")
+    );
+}
+
+#[test]
+fn pad_sidebar_can_return_to_root_after_widening_a_nested_phone_route() {
+    let host = MockHost::new();
+    let mut app = start_tablet(&host, "zh-CN");
+    app.wait_for("id:desktop-sidebar").unwrap();
+    resize(&mut app, 700., 900.);
+    app.press("id:all-proxies").unwrap();
+    app.wait_for("id:group-Proxy").unwrap();
+    resize(&mut app, 1100., 800.);
+    app.press("id:nav-dashboard").unwrap();
+    app.wait_for("id:home-connection-action").unwrap();
+    assert!(app.screen().selected("id:nav-dashboard").unwrap());
+    assert!(!app.screen().matches("id:nav-back").unwrap());
+}
+
+#[test]
+fn profile_row_menu_survives_refresh_and_targets_original_item() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+    app.wait_for("id:nav-profiles").unwrap();
+    app.press("id:nav-profiles").unwrap();
+    app.wait_for("id:profile-menu-p1").unwrap();
+    app.press("id:profile-menu-p1").unwrap();
+    app.wait_for("id:edit-yaml-p1").unwrap();
+    for domain in ["profiles", "config", "profiles"] {
+        host.push_domain_changed(domain);
+        app.wait(Duration::from_millis(100)).unwrap();
+        assert!(app.screen().matches("id:edit-yaml-p1").unwrap());
+    }
+    app.press("id:edit-yaml-p1").unwrap();
+    app.wait_for("id:profile-yaml-editor").unwrap();
+}
+
+#[test]
+fn appearance_uses_native_selection_and_adapts_to_available_space() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+    app.wait_for("id:desktop-nav-settings").unwrap();
+    app.press("id:desktop-nav-settings").unwrap();
+    app.press("id:settings-section-appearance").unwrap();
+    app.wait_for("id:appearance-theme-system").unwrap();
+    for (w, h, wide) in [(1280., 900., true), (440., 720., false), (920., 800., true)] {
+        resize(&mut app, w, h);
+        let bar = visible_box(&app, "settings-section-bar");
+        let tab = visible_box(&app, "settings-section-appearance");
+        assert!(tab.size.width.0 > bar.size.width.0 * 0.20);
+        let lang = visible_box(&app, "appearance-lang-system");
+        let theme = visible_box(&app, "appearance-theme-system");
+        if wide {
+            assert!((lang.origin.y.0 - theme.origin.y.0).abs() < 1.);
+            assert!(lang.origin.x.0 + lang.size.width.0 < theme.origin.x.0);
+        } else {
+            assert!(lang.origin.y.0 + lang.size.height.0 < theme.origin.y.0);
+        }
+    }
+    app.press("id:appearance-theme-dark").unwrap();
+    app.wait(Duration::from_millis(100)).unwrap();
+    assert!(
+        host.commands()
+            .iter()
+            .any(|c| c.command == "preferences.set" && c.payload["theme"] == "dark")
+    );
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:appearance-theme-dark")
+            .unwrap()
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+    app.press("id:appearance-lang-en").unwrap();
+    app.wait_for("Language").unwrap();
+    assert_eq!(
+        app.screen()
+            .accessibility_state("id:appearance-lang-en")
+            .unwrap()
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+}
+
+#[test]
+fn settings_draft_and_switch_are_accessible_above_the_keyboard() {
+    let host = MockHost::new();
+    let mut app = start_phone(&host, "zh-CN");
+    app.wait_for("id:nav-tools").unwrap();
+    app.press("id:nav-tools").unwrap();
+    app.press("id:tool-settings").unwrap();
+    app.wait_for("id:vpn-dns-hijack").unwrap();
+    let switch = "id:vpn-dns-hijack";
+    let original = app
+        .screen()
+        .accessibility_state(switch)
+        .unwrap()
+        .checked
+        .unwrap();
+    app.press(switch).unwrap();
+    app.wait_for("id:settings-draft-bar").unwrap();
+    assert_ne!(
+        app.screen().accessibility_state(switch).unwrap().checked,
+        Some(original)
+    );
+    app.set_environment("keyboard and large text", |env| {
+        env.keyboard_height = Points(310.);
+        env.safe_area.bottom = Points(28.);
+        env.font_scale = 1.35;
+        env.reduce_motion = true;
+    })
+    .unwrap();
+    resize(&mut app, 320., 640.);
+    let discard = visible_box(&app, "settings-discard");
+    assert!(discard.origin.y.0 + discard.size.height.0 <= 330.5);
+    app.press("id:settings-discard").unwrap();
+    app.wait(Duration::from_millis(70)).unwrap();
+    assert!(!app.screen().matches("id:settings-draft-bar").unwrap());
+    assert_eq!(
+        app.screen().accessibility_state(switch).unwrap().checked,
+        Some(original)
+    );
+    assert!(!host.commands().iter().any(|c| c.command == "settings.vpn"));
+}
+
+#[test]
+fn webdav_validation_is_next_to_the_url_and_keeps_the_draft_on_resize() {
+    let host = MockHost::new();
+    let mut app = start_tablet(&host, "zh-CN");
+    app.wait_for("id:desktop-nav-settings").unwrap();
+    app.press("id:desktop-nav-settings").unwrap();
+    app.press("id:settings-section-backups").unwrap();
+    app.wait_for("id:webdav-url").unwrap();
+    app.type_text("id:webdav-username", "Demo").unwrap();
+    app.type_text("id:webdav-url", "http://example.org")
+        .unwrap();
+    app.wait_for("id:webdav-url-error").unwrap();
+    let url = visible_box(&app, "webdav-url");
+    let err = visible_box(&app, "webdav-url-error");
+    let usr = visible_box(&app, "webdav-username");
+    assert!(
+        url.origin.y.0 + url.size.height.0 <= err.origin.y.0
+            && err.origin.y.0 + err.size.height.0 < usr.origin.y.0
+    );
+    assert!(!app.screen().enabled("id:webdav-upload").unwrap());
+    app.clear("id:webdav-url").unwrap();
+    app.type_text("id:webdav-url", "https://example.org/backup.json")
+        .unwrap();
+    resize(&mut app, 600., 920.);
+    assert!(!app.screen().matches("id:webdav-url-error").unwrap());
+    assert!(app.screen().enabled("id:webdav-upload").unwrap());
+    assert_eq!(
+        app.screen().input_field_text("id:webdav-username").unwrap(),
+        Some("Demo")
+    );
+    assert_eq!(
+        app.screen().input_field_text("id:webdav-url").unwrap(),
+        Some("https://example.org/backup.json")
+    );
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|c| c.command.starts_with("backups."))
+    );
+}
+
+#[test]
+fn dns_policy_rejects_incomplete_entries_before_submit() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+    app.wait_for("id:desktop-nav-settings").unwrap();
+    app.press("id:desktop-nav-settings").unwrap();
+    app.wait_for("id:dns-policy").unwrap();
+    app.clear("id:dns-policy").unwrap();
+    app.type_text("id:dns-policy", "example.org=").unwrap();
+    app.wait_for("id:dns-policy-error").unwrap();
+    assert!(!app.screen().enabled("id:save-dns").unwrap());
+    app.clear("id:dns-policy").unwrap();
+    app.type_text("id:dns-policy", "example.org=192.0.2.1")
+        .unwrap();
+    assert!(!app.screen().matches("id:dns-policy-error").unwrap());
+    assert!(app.screen().enabled("id:save-dns").unwrap());
+}
+
+#[test]
+fn subscription_meter_matches_uploaded_plus_downloaded_bytes_in_list_and_detail() {
+    fn assert_fill(app: &nsh_testing::Headless, id: &str, fraction: f32) {
+        let nodes = app.screen().layout_nodes();
+        let meter = nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap();
+        let track = nodes.iter().find(|n| n.parent == meter.id).unwrap();
+        let fill = nodes.iter().find(|n| n.parent == track.id).unwrap();
+        let width = track.bounds.size.width.0;
+        assert!(width > 50., "{id}: {width}");
+        assert!(
+            (fill.bounds.size.width.0 - width * fraction).abs() <= 1.,
+            "{id}: expected {fraction} of {width}, got {:?}",
+            fill.bounds
+        );
+    }
+    for tablet in [false, true] {
+        let host = MockHost::new();
+        host.set_subscription_usage(25, 100, Some(1000));
+        let mut app = if tablet {
+            start_tablet(&host, "zh-CN")
+        } else {
+            start_phone(&host, "zh-CN")
+        };
+        app.wait_for("id:nav-profiles").unwrap();
+        app.press("id:nav-profiles").unwrap();
+        app.wait_for("id:profile-usage-p1").unwrap();
+        assert_fill(&app, "profile-usage-p1", 0.125);
+        host.set_subscription_usage(120, 630, Some(1000));
+        host.push_domain_changed("profiles");
+        app.wait_for("750 B / 1000 B").unwrap();
+        assert_fill(&app, "profile-usage-p1", 0.75);
+        app.press("id:open-profile-p1").unwrap();
+        app.wait_for("id:profile-detail-usage-p1").unwrap();
+        assert_fill(&app, "profile-detail-usage-p1", 0.75);
+    }
+    for (up, down, total, expected) in [
+        (0, 0, Some(1000), Some(0.0)),
+        (1, 9, Some(1000), Some(0.01)),
+        (50, 200, Some(1000), Some(0.25)),
+        (500, 500, Some(1000), Some(1.0)),
+        (400, 900, Some(1000), Some(1.0)),
+        (20, 30, Some(0), None),
+        (20, 30, None, None),
+    ] {
+        let host = MockHost::new();
+        host.set_subscription_usage(up, down, total);
+        let mut app = start_desktop(&host, "zh-CN");
+        app.wait_for("id:nav-profiles").unwrap();
+        app.press("id:nav-profiles").unwrap();
+        app.wait_for("id:profile-detail-panel").unwrap();
+        for id in ["profile-usage-p1", "profile-detail-usage-p1"] {
+            if let Some(fraction) = expected {
+                assert_fill(&app, id, fraction);
+            } else {
+                assert!(!app.screen().matches(&format!("id:{id}")).unwrap());
+            }
+        }
+        if let Some(fraction) = expected {
+            resize(&mut app, 460., 740.);
+            assert_fill(&app, "profile-usage-p1", fraction);
+        }
+    }
 }

@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::draft::DraftEdits;
 use crate::model::DomainName;
 use crate::ui::context::{
-    ConfirmationOptions, ask_confirmation, current_route_owner, use_app, use_layout, use_lifetime,
+    ConfirmationOptions, ask_confirmation, current_route_owner, use_app, use_lifetime,
 };
 use crate::ui::controls::{
     ActionKind, ActionProps, FieldProps, IconBtnProps, action_button, action_row, icon_button,
@@ -24,7 +24,6 @@ use crate::yaml_summary::summarize_yaml;
 
 pub fn profile_editor_page() -> AnyElement {
     let ui = use_app();
-    let _layout = use_layout();
     let profile_id = ui.query();
     let alive = use_lifetime();
     let edits = Rc::new(std::cell::RefCell::new(DraftEdits::new()));
@@ -525,6 +524,7 @@ pub fn profile_editor_page() -> AnyElement {
                 action_button(ActionProps {
                     id: Some("editor-wrap".to_owned()),
                     label: u.tr("自动换行", "Wrap lines"),
+                    icon: wrap.get().then_some(IconName::Check),
                     kind: ActionKind::Secondary,
                     small: true,
                     on_press: Rc::new(move || wrap.update(|w| *w = !*w)),
@@ -571,13 +571,14 @@ pub fn profile_editor_page() -> AnyElement {
                 }),
             ]));
 
+        let editing = keyboard_height().0 > 0.0;
         let mut hdr = view()
             .px(px(16.0))
-            .pt(px(16.0))
-            .pb(px(12.0))
-            .gap(px(12.0))
-            .child(top_row)
-            .child(toolbar);
+            .pt(px(if editing { spacing::XS } else { spacing::LG }))
+            .pb(px(if editing { spacing::SM } else { spacing::MD }))
+            .gap(px(spacing::MD))
+            .children((!editing).then_some(top_row))
+            .children((!editing || !finding.get()).then_some(toolbar));
 
         if conflict {
             let rel = reload_fn.clone();
@@ -614,6 +615,7 @@ pub fn profile_editor_page() -> AnyElement {
     });
 
     let footer_bar = view()
+        .test_id("editor-status")
         .mt(px(8.0))
         .px(px(16.0))
         .py(px(8.0))
@@ -633,6 +635,9 @@ pub fn profile_editor_page() -> AnyElement {
                     format!("{name}.yaml · UTF-8")
                 }
             })
+            .min_w_0()
+            .flex_shrink(1.0)
+            .number_of_lines(1)
             .text_size(px(font_xs()))
             .line_height(px(18.0))
             .text_color(Palette::MUTED),
@@ -660,7 +665,8 @@ pub fn profile_editor_page() -> AnyElement {
         .test_id("profile-editor-page")
         .flex_1()
         .min_h_0()
-        .child(header_bar)
+        .pb(move || px((keyboard_height().0 - safe_area().bottom.0).max(0.0)))
+        .child(scroll().max_h(percentage(0.40)).child(header_bar))
         .child(find_bar)
         .child(dynamic(move || {
             let u = ui_mid.clone();

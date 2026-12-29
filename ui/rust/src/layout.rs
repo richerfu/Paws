@@ -2,6 +2,7 @@
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkspaceLayout {
     pub sidebar: bool,
+    pub can_expand: bool,
     pub expanded: bool,
     pub sidebar_width: f32,
     pub inset: f32,
@@ -26,7 +27,8 @@ pub fn workspace_layout(
 ) -> WorkspaceLayout {
     let sidebar = desktop || width >= 840.0;
     // Even an explicitly expanded sidebar must leave a useful single pane.
-    let expanded = sidebar && width >= 800.0 && expanded_preference.unwrap_or(width >= 1100.0);
+    let can_expand = sidebar && width >= 800.0;
+    let expanded = can_expand && expanded_preference.unwrap_or(width >= 1100.0);
     let sidebar_width = if sidebar {
         if expanded { 232.0 } else { 64.0 }
     } else {
@@ -48,12 +50,12 @@ pub fn workspace_layout(
     let text_scale = scale.max(1.0);
     let collection_min = 240.0 * text_scale;
     let detail_min = 320.0 * text_scale;
-    let master_detail = (desktop || width >= 840.0) && usable >= collection_min + gap + detail_min;
+    let master_detail = sidebar && usable >= collection_min + gap + detail_min;
     let collection = (usable * 0.36)
         .min(340.0 * text_scale)
         .min(usable - gap - detail_min)
         .max(collection_min);
-    let overview = (desktop || width >= 840.0) && usable >= 300.0 * text_scale + gap + detail_min;
+    let overview = sidebar && usable >= 300.0 * text_scale + gap + detail_min;
     let connection = (usable * 0.39)
         .floor()
         .min(360.0 * text_scale)
@@ -61,6 +63,7 @@ pub fn workspace_layout(
         .max(300.0 * text_scale);
     WorkspaceLayout {
         sidebar,
+        can_expand,
         expanded,
         sidebar_width,
         inset,
@@ -74,5 +77,14 @@ pub fn workspace_layout(
         overview,
         connection,
         table_details: usable >= 800.0 * text_scale,
+    }
+}
+
+impl WorkspaceLayout {
+    /// On a split view the requested inspector must leave a usable collection.
+    pub fn inspector_width(self, preferred: f32) -> f32 {
+        preferred
+            .max(self.detail_min)
+            .min(self.usable - self.gap - self.collection_min)
     }
 }

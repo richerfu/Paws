@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::command_data::command_domains;
-use crate::domain_store::{CommittedStateError, DomainPhase, DomainStore};
+use crate::domain_store::{CommittedStateError, DomainStore};
 use crate::model::{
     AboutDomain, ConfigDomain, ConnectionsDomain, CoreResult, DnsDomain, DomainInterest,
     DomainName, GeodataDomain, HomeSummary, LaunchParams, LogsDomain, Preferences, Profile,
@@ -317,10 +317,6 @@ impl CoreClient {
 
     pub fn preferences(&self) -> Preferences {
         self.inner.preferences.get()
-    }
-
-    pub fn set_preferences_local(&self, prefs: Preferences) {
-        self.inner.preferences.set(prefs);
     }
 
     pub fn can_scan_qr(&self) -> bool {
@@ -724,18 +720,6 @@ impl CoreClient {
         let interests: Vec<DomainInterest> =
             domains.iter().copied().map(DomainInterest::from).collect();
         self.inner.domains.retry(Some(&interests));
-    }
-
-    pub fn retry_all(&self) {
-        self.inner.domains.retry(None);
-    }
-
-    pub fn refresh_domains(&self, domains: &[DomainName]) {
-        if domains.is_empty() {
-            self.retry_all();
-        } else {
-            self.retry_domains(domains);
-        }
     }
 
     fn update_pending(&self) {
@@ -1215,6 +1199,8 @@ impl CoreClient {
     }
 }
 
-pub fn domain_phase_is_loading(phase: DomainPhase) -> bool {
-    phase == DomainPhase::Loading
+impl Default for CoreClient {
+    fn default() -> Self {
+        Self::new()
+    }
 }

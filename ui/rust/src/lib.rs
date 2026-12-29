@@ -17,7 +17,6 @@ pub mod locale;
 pub mod model;
 pub mod page_data;
 pub mod pages;
-pub mod product_copy;
 pub mod proxy_groups;
 pub mod query;
 pub mod ui;

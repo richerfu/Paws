@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,9 +17,9 @@ use crate::ui::context::{
     current_route_owner, use_app, use_draft_guard, use_layout, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, DialogProps, FieldProps, IconBtnProps, ObjectCommand, TabOption,
-    action_button, action_row, dialog_modal, icon_button, object_menu, search_field,
-    segmented_tabs, text_field,
+    ActionKind, ActionProps, DialogProps, FieldProps, IconBtnProps, ObjectCommand, SegmentWidth,
+    TabOption, action_button, action_row, dialog_modal, icon_button, item_menu_state, object_menu,
+    search_field, segmented_tabs, text_field,
 };
 use crate::ui::icons::{IconName, icon};
 use crate::ui::manual_rule::{ManualRuleContext, manual_rule_dialog};
@@ -98,7 +99,7 @@ fn provider_details_view(
             rows.push(detail_row(
                 None,
                 ui.t("运行规则数", "Runtime rule count"),
-                &cnt.to_string(),
+                cnt.to_string(),
                 None,
                 false,
                 false,
@@ -110,7 +111,7 @@ fn provider_details_view(
             rows.push(detail_row(
                 None,
                 ui.t("内核更新时间", "Engine update time"),
-                &timestamp(Some(ua)),
+                timestamp(Some(ua)),
                 None,
                 false,
                 false,
@@ -181,7 +182,7 @@ fn provider_details_view(
         rows.push(detail_row(
             None,
             ui.t("刷新间隔", "Refresh interval"),
-            &format!("{sec} s"),
+            format!("{sec} s"),
             None,
             false,
             false,
@@ -254,7 +255,7 @@ fn provider_details_view(
         rows.push(detail_row(
             None,
             ui.t("成员健康", "Member health"),
-            &format!(
+            format!(
                 "{} {avail_c} · {} {unavail_c} · {} {untested_c}",
                 ui.t("可用", "Available"),
                 ui.t("不可用", "Unavailable"),
@@ -282,14 +283,15 @@ fn provider_details_view(
 }
 
 fn rule_row_view(
+    menu_open: Signal<bool>,
     ui: &AppContext,
     rule: &Rule,
     total_rules: usize,
     busy: bool,
-    config_rev: u64,
     on_move: Rc<dyn Fn(String, isize)>,
     on_details: Rc<dyn Fn(Rule)>,
 ) -> AnyElement {
+    let config_rev = ui.client.config_revision();
     let readonly = rule.source == "profile-yaml";
     let ui_cp = ui.clone();
     let line_cp = rule.line.clone();
@@ -319,7 +321,7 @@ fn rule_row_view(
             label: ui.tr("规则详情…", "Rule details…"),
             icon: Some(IconName::Info),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: Rc::new(move || od_cmd(r_det.clone())),
         },
         ObjectCommand {
@@ -327,7 +329,7 @@ fn rule_row_view(
             label: ui.tr("复制完整规则", "Copy full rule"),
             icon: Some(IconName::FileText),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: Rc::new(move || copy_text(&ui_cp, &line_cp, &copy_msg)),
         },
         ObjectCommand {
@@ -335,7 +337,7 @@ fn rule_row_view(
             label: ui.tr("上移", "Move up"),
             icon: Some(IconName::ArrowUp),
             danger: false,
-            disabled: readonly || busy || rule.order == 0,
+            disabled: Reactive::Static(readonly || busy || rule.order == 0),
             run: Rc::new(move || mv_up(id_up.clone(), -1)),
         },
         ObjectCommand {
@@ -343,7 +345,7 @@ fn rule_row_view(
             label: ui.tr("下移", "Move down"),
             icon: Some(IconName::ArrowDown),
             danger: false,
-            disabled: readonly || busy || rule.order + 1 >= total_rules,
+            disabled: Reactive::Static(readonly || busy || rule.order + 1 >= total_rules),
             run: Rc::new(move || mv_dn(id_dn.clone(), 1)),
         },
         ObjectCommand {
@@ -355,7 +357,7 @@ fn rule_row_view(
             },
             icon: Some(IconName::CircleCheck),
             danger: false,
-            disabled: readonly || busy,
+            disabled: Reactive::Static(readonly || busy),
             run: Rc::new(move || {
                 let c = u_en.client.clone();
                 let rid = id_en.clone();
@@ -380,7 +382,7 @@ fn rule_row_view(
             label: ui.tr("删除…", "Delete…"),
             icon: Some(IconName::Trash2),
             danger: true,
-            disabled: readonly || busy,
+            disabled: Reactive::Static(readonly || busy),
             run: Rc::new(move || {
                 let u_d = u_del.clone();
                 let rid = id_del.clone();
@@ -421,6 +423,7 @@ fn rule_row_view(
         ),
         cmds,
         false,
+        menu_open,
     );
 
     let main_btn = view()
@@ -486,6 +489,7 @@ fn rule_row_view(
 }
 
 fn provider_card_view(
+    menu_open: Signal<bool>,
     ui: &AppContext,
     provider: &Provider,
     pending_reqs: &[(String, Value)],
@@ -521,7 +525,7 @@ fn provider_card_view(
             label: ui.tr("资源详情…", "Resource details…"),
             icon: Some(IconName::Info),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: on_details.clone(),
         },
         ObjectCommand {
@@ -532,7 +536,7 @@ fn provider_card_view(
             label: ui.tr("刷新资源", "Refresh resource"),
             icon: Some(IconName::RefreshCw),
             danger: false,
-            disabled: busy,
+            disabled: Reactive::Static(busy),
             run: Rc::new(move || {
                 let c = u_ref.client.clone();
                 let pn = pn_ref.clone();
@@ -554,7 +558,7 @@ fn provider_card_view(
             label: ui.tr("检查节点健康", "Check node health"),
             icon: Some(IconName::Zap),
             danger: false,
-            disabled: busy || !is_proxy,
+            disabled: Reactive::Static(busy || !is_proxy),
             run: Rc::new(move || {
                 let c = u_hc.client.clone();
                 let pn = pn_hc.clone();
@@ -648,6 +652,7 @@ fn provider_card_view(
             provider.name.clone(),
             cmds,
             false,
+            menu_open,
         ));
     apply_finish(row_el, FinishKind::Card).into_element()
 }
@@ -674,7 +679,7 @@ enum ResourceVirtualRow {
         count: usize,
     },
     ProviderEmpty,
-    ProviderRow(Provider),
+    ProviderRow(Rc<Provider>),
     RulesHeader {
         count: usize,
         has_active: bool,
@@ -1069,7 +1074,7 @@ pub fn resources_page() -> AnyElement {
                     items.push(ResourceVirtualRow::ProviderEmpty);
                 } else {
                     for prov in filtered_providers {
-                        items.push(ResourceVirtualRow::ProviderRow(prov));
+                        items.push(ResourceVirtualRow::ProviderRow(Rc::new(prov)));
                     }
                 }
             }
@@ -1097,13 +1102,8 @@ pub fn resources_page() -> AnyElement {
     let top_structure = computed({
         let u = ui.clone();
         move || {
-            let wide = layout.get().sidebar;
-            let inset_h = if window().width.0 >= 840.0 {
-                24.0_f32
-            } else {
-                16.0_f32
-            };
-            (wide, inset_h.to_bits(), u.chinese.get(), dark())
+            let l = layout.get();
+            (l.sidebar, l.inset.to_bits(), u.chinese.get(), dark())
         }
     });
 
@@ -1138,8 +1138,9 @@ pub fn resources_page() -> AnyElement {
                             move |val| section.set(val),
                             Some("resources-section"),
                             false,
-                            Some(true),
-                            false,
+                            SegmentWidth::inline_if(
+                                layout.get().usable >= 440.0 * font_scale().max(1.0),
+                            ),
                             false,
                         )
                     });
@@ -1170,6 +1171,9 @@ pub fn resources_page() -> AnyElement {
                         // Row-level memo skips rebuilding unchanged visible rows via PartialEq.
                         let row_memo =
                             computed(move || rows_memo.with(|r| r.get(pos.index()).cloned()));
+                        let menu_open = item_menu_state(move || {
+                            row_memo.with(|r| r.as_ref().map(ResourceVirtualRow::key))
+                        });
                         dynamic(move || {
                             let Some(item) = row_memo.get() else {
                                 return view().into_element();
@@ -1219,7 +1223,7 @@ pub fn resources_page() -> AnyElement {
                                         detail_row(
                                             None,
                                             u.t("配置规则", "Profile rules"),
-                                            &format!("{rules_enabled}/{rules_total}"),
+                                            format!("{rules_enabled}/{rules_total}"),
                                             None,
                                             false,
                                             false,
@@ -1229,7 +1233,7 @@ pub fn resources_page() -> AnyElement {
                                         sum_items.push(detail_row(
                                             None,
                                             u.t("内核运行规则", "Engine runtime rules"),
-                                            &rt_len.to_string(),
+                                            rt_len.to_string(),
                                             None,
                                             false,
                                             false,
@@ -1246,7 +1250,7 @@ pub fn resources_page() -> AnyElement {
                                     sum_items.push(detail_row(
                                         None,
                                         "Provider",
-                                        &providers_total.to_string(),
+                                        providers_total.to_string(),
                                         None,
                                         false,
                                         false,
@@ -1254,7 +1258,7 @@ pub fn resources_page() -> AnyElement {
                                     sum_items.push(detail_row(
                                         None,
                                         "GeoData",
-                                        &format!("{geo_available}/{geo_total}"),
+                                        format!("{geo_available}/{geo_total}"),
                                         None,
                                         false,
                                         false,
@@ -1387,6 +1391,7 @@ pub fn resources_page() -> AnyElement {
                                     let pname = prov.name.clone();
                                     let ptype = prov.provider_type.clone();
                                     provider_card_view(
+                                        menu_open,
                                         &u,
                                         &prov,
                                         &pending_reqs,
@@ -1461,13 +1466,12 @@ pub fn resources_page() -> AnyElement {
                                 ),
                                 ResourceVirtualRow::RuleRow { rule, total } => {
                                     let busy_now = busy_memo.get();
-                                    let rev = u.client.config_revision();
                                     rule_row_view(
+                                        menu_open,
                                         &u,
                                         &rule,
                                         total,
                                         busy_now,
-                                        rev,
                                         mv_cell.clone(),
                                         Rc::new(move |rule_c| selected_rule.set(Some(rule_c))),
                                     )
@@ -1989,7 +1993,7 @@ pub fn resources_page() -> AnyElement {
                     detail_row(
                         None,
                         u.t("大小", "Size"),
-                        &bytes(gf.bytes.unwrap_or(0) as f64),
+                        bytes(gf.bytes.unwrap_or(0) as f64),
                         None,
                         false,
                         false,
@@ -1997,7 +2001,7 @@ pub fn resources_page() -> AnyElement {
                     detail_row(
                         None,
                         u.t("更新时间", "Updated"),
-                        &timestamp(gf.updated_at.as_deref()),
+                        timestamp(gf.updated_at.as_deref()),
                         None,
                         false,
                         false,

@@ -340,9 +340,10 @@ pub struct VpnOptions {
     pub dns_hijacking: bool,
     #[serde(default)]
     pub allow_bypass: bool,
-    #[serde(default)]
+    // The core defaults missing collections to empty, but rejects JSON null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_applications: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_applications: Option<Vec<String>>,
     #[serde(default)]
     pub addresses: Vec<String>,
@@ -352,9 +353,9 @@ pub struct VpnOptions {
     pub dns_addresses: Vec<String>,
     #[serde(default)]
     pub dns_servers: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_fallbacks: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_nameserver_policy: Option<BTreeMap<String, Vec<String>>>,
 }
 

@@ -2,11 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
 use crate::locale::{bytes_u64, timestamp};
-use crate::model::{DomainName, ImportedFile, Profile, QrPayload};
+use crate::model::{DomainName, ImportedFile, Profile, QrPayload, SubscriptionUserInfo};
 use crate::query::matches_profile;
 use crate::ui::context::{
     AppContext, ConfirmationOptions, Page, ask_confirmation, confirm_action, copy_text,
@@ -14,14 +15,14 @@ use crate::ui::context::{
 };
 use crate::ui::controls::{
     ActionKind, ActionProps, DialogProps, FieldProps, IconBtnProps, ObjectCommand, action_button,
-    action_row, bottom_sheet, choice_tile, dialog_modal, icon_button, object_menu, search_field,
-    text_field,
+    action_row, choice_tile, dialog_modal, icon_button, item_menu_state, object_menu, search_field,
+    sheet_with_footer, text_field,
 };
 use crate::ui::icons::{IconName, icon};
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{
-    FinishKind, apply_finish, badge, detail_row, empty_state, hint_text, list_surface, meter_bar,
-    or_rule, section_header, separator, spinner_view,
+    FinishKind, apply_finish, badge, detail_row, empty_state, focus_ring, form_footer, hint_text,
+    list_surface, meter_bar, or_rule, section_header, separator, spinner_view,
 };
 use crate::ui::tokens::{
     Palette, StatusTone, control_row, font_note, font_sm, radius_card, radius_lg, spacing,
@@ -129,6 +130,22 @@ fn format_expiry(expire_at: &str, ui: &AppContext) -> String {
     }
 }
 
+fn subscription_usage(
+    ui: &AppContext,
+    info: &SubscriptionUserInfo,
+    id: &str,
+) -> (String, Option<AnyElement>) {
+    let used = info.upload_bytes.saturating_add(info.download_bytes);
+    let Some(total) = info.total_bytes.filter(|&limit| limit > 0) else {
+        // Providers may omit the quota or report zero for an unmetered plan.
+        return (bytes_u64(used), None);
+    };
+    let pct = 100.0 * used as f64 / total as f64;
+    let usage = format!("{} / {}", bytes_u64(used), bytes_u64(total));
+    let label = format!("{} {usage}", ui.t("已用流量", "Data used"));
+    (usage, Some(meter_bar(id, label, pct.min(100.0) as f32)))
+}
+
 fn is_profile_refreshing(pending: &[(String, Value)], profile: &Profile) -> bool {
     pending.iter().any(|(cmd, payload)| {
         (cmd == "profiles.refresh"
@@ -151,9 +168,9 @@ fn feature_action_card(
     let box_sz = if desktop { 36.0 } else { 44.0 };
     let ic_sz = if desktop { 18.0 } else { 22.0 };
 
-    let mut row = view()
-        .role(AccessibilityRole::Button)
-        .label(t_str.clone())
+    let mut row = nsh_base::button()
+        .focus_visible(focus_ring)
+        .accessibility_label(t_str.clone())
         .disabled(disabled)
         .flex_row()
         .items_center()
@@ -227,9 +244,9 @@ fn export_choice(
     on_press: Rc<dyn Fn()>,
 ) -> AnyElement {
     let lbl = label.into();
-    let mut row = view()
-        .role(AccessibilityRole::Button)
-        .label(lbl.clone())
+    let mut row = nsh_base::button()
+        .focus_visible(focus_ring)
+        .accessibility_label(lbl.clone())
         .disabled(disabled)
         .min_h(px(control_row()))
         .py(px(spacing::SM))
@@ -268,6 +285,7 @@ fn export_choice(
 
 #[allow(clippy::too_many_arguments)]
 fn profile_row_view(
+    menu_open: Signal<bool>,
     ui: &AppContext,
     profile: Profile,
     ready: bool,
@@ -320,19 +338,6 @@ fn profile_row_view(
         }
     };
 
-    let usage = profile
-        .subscription_user_info
-        .as_ref()
-        .and_then(|info| info.total_bytes.map(|t| (info, t)))
-        .map(|(info, total)| {
-            format!(
-                "{} / {}",
-                bytes_u64(info.upload_bytes.saturating_add(info.download_bytes)),
-                bytes_u64(total)
-            )
-        })
-        .unwrap_or_default();
-
     let id_prefix = if detail { "detail-" } else { "" };
     let locked = !ready;
     let mut cmds = Vec::new();
@@ -347,7 +352,7 @@ fn profile_row_view(
             label: ui.tr("更新错误…", "Update error…"),
             icon: Some(IconName::TriangleAlert),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || oe(err_c.clone())),
         });
     }
@@ -359,7 +364,7 @@ fn profile_row_view(
             label: ui.tr("设为当前订阅", "Use this subscription"),
             icon: Some(IconName::CircleCheck),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || oa("profiles.activate", pid.clone())),
         });
     }
@@ -371,7 +376,7 @@ fn profile_row_view(
             label: ui.tr("编辑订阅…", "Edit subscription…"),
             icon: Some(IconName::FilePenLine),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || oe(p_c.clone())),
         });
     }
@@ -383,7 +388,7 @@ fn profile_row_view(
             label: ui.tr("编辑 YAML…", "Edit YAML…"),
             icon: Some(IconName::FilePenLine),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || ue.edit_profile(&pid)),
         });
     }
@@ -395,7 +400,7 @@ fn profile_row_view(
             label: ui.tr("导出…", "Export…"),
             icon: Some(IconName::Download),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || oex(p_c.clone())),
         });
     }
@@ -407,7 +412,7 @@ fn profile_row_view(
             label: ui.tr("更新订阅", "Update subscription"),
             icon: Some(IconName::RefreshCw),
             danger: false,
-            disabled: locked || ui.client.pending() > 0 || refreshing,
+            disabled: Reactive::Static(locked || ui.client.pending() > 0 || refreshing),
             run: Rc::new(move || oa("profiles.refresh", pid.clone())),
         });
     }
@@ -422,7 +427,7 @@ fn profile_row_view(
             label: ui.tr("恢复上次备份…", "Restore previous backup…"),
             icon: Some(IconName::History),
             danger: false,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || {
                 let oa_r = oa.clone();
                 let pid_r = pid.clone();
@@ -472,7 +477,7 @@ fn profile_row_view(
             label: ui.tr("删除…", "Delete…"),
             icon: Some(IconName::Trash2),
             danger: true,
-            disabled: locked,
+            disabled: Reactive::Static(locked),
             run: Rc::new(move || {
                 let oa_d = oa.clone();
                 let pid_d = pid.clone();
@@ -549,15 +554,16 @@ fn profile_row_view(
                 }),
         );
 
-    if let Some(ref info) = profile.subscription_user_info
-        && let Some(total) = info.total_bytes
-        && !detail
-    {
-        let ratio =
-            (info.upload_bytes.saturating_add(info.download_bytes) as f32) / (total.max(1) as f32);
-        meta_col = meta_col.child(meter_bar(ratio.min(1.0))).child(
-            text(usage)
-                .number_of_lines(1)
+    if !detail && let Some(info) = &profile.subscription_user_info {
+        let (usage, meter) = subscription_usage(ui, info, &format!("profile-usage-{}", profile.id));
+        let label = if meter.is_some() {
+            usage
+        } else {
+            format!("{} {usage}", ui.t("已用", "Used"))
+        };
+        meta_col = meta_col.children(meter).child(
+            text(label)
+                .number_of_lines(2)
                 .text_size(px(font_note()))
                 .line_height(px(line_h))
                 .tabular_nums()
@@ -604,25 +610,28 @@ fn profile_row_view(
         view()
             .test_id(&format!("profile-summary-{id_prefix}{}", profile.id))
             .flex_1()
-            .px(px(spacing::LG))
+            .min_w_0()
+            .px(px(if compact { spacing::SM } else { spacing::LG }))
             .py(px(14.0))
             .flex_row()
             .items_center()
-            .gap(px(spacing::MD))
+            .gap(px(if compact { spacing::SM } else { spacing::MD }))
             .child(icon_box)
             .child(meta_col)
             .into_element()
     } else {
-        view()
-            .role(AccessibilityRole::Button)
+        nsh_base::button()
+            .focus_visible(focus_ring)
+            .selected(highlighted)
             .test_id(&format!("open-profile-{id_prefix}{}", profile.id))
-            .label(profile.name.clone())
+            .accessibility_label(profile.name.clone())
             .flex_1()
-            .px(px(spacing::LG))
+            .min_w_0()
+            .px(px(if compact { spacing::SM } else { spacing::LG }))
             .py(px(14.0))
             .flex_row()
             .items_center()
-            .gap(px(spacing::MD))
+            .gap(px(if compact { spacing::SM } else { spacing::MD }))
             .hover(move |s| {
                 s.bg(if highlighted {
                     Palette::accent_fill()
@@ -642,6 +651,7 @@ fn profile_row_view(
         ui.tr("订阅操作", "Subscription actions"),
         cmds,
         false,
+        menu_open,
     );
 
     let mut card_box = view()
@@ -1247,22 +1257,43 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                 .collect::<Vec<_>>()
         })
     });
+    let commands_ready = computed({
+        let c = ui.client.clone();
+        move || {
+            c.domains()
+                .ready_for_command(&[DomainName::Config, DomainName::Profiles])
+        }
+    });
+    let pending = computed({
+        let c = ui.client.clone();
+        move || c.pending_requests()
+    });
+    let selection = saved.selected;
+    let selected_id = computed(move || {
+        let id = selection.get();
+        if !id.is_empty() || !layout.get().master_detail {
+            return id;
+        }
+        profiles_memo.with(|all| {
+            all.iter()
+                .find(|p| p.active)
+                .or_else(|| all.first())
+                .map(|p| p.id.clone())
+                .unwrap_or_default()
+        })
+    });
+    let has_id_arg = profile_id_arg.is_some();
     let ws_structure = computed({
         let u = ui.clone();
         move || {
             let l = layout.get();
-            let list_inset = if l.master_detail {
-                l.inset
-            } else if window().width.0 >= 840.0 {
-                spacing::XXL
-            } else {
-                spacing::LG
-            };
+            let split =
+                l.master_detail && (has_id_arg || profiles_memo.with(|all| !all.is_empty()));
             (
-                l.master_detail,
+                split,
                 l.inset.to_bits(),
                 l.collection.to_bits(),
-                list_inset.to_bits(),
+                l.gap.to_bits(),
                 u.chinese.get(),
                 dark(),
             )
@@ -1272,16 +1303,15 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
     // Keep profiles-search persistently mounted while profile cards and details update independently.
     let main_view = {
         let ui_main = ui.clone();
-        let has_id_arg = profile_id_arg.is_some();
         let act_fn = profile_action;
         let edit_fn = open_edit;
         let sel_state = saved;
         dynamic(move || {
-            let (master_detail, inset_bits, collection_bits, list_inset_bits, _zh, _is_dark) =
+            let (master_detail, inset_bits, collection_bits, gap_bits, _zh, _is_dark) =
                 ws_structure.get();
             let inset = f32::from_bits(inset_bits);
             let collection_w = f32::from_bits(collection_bits);
-            let list_inset = f32::from_bits(list_inset_bits);
+            let gap = f32::from_bits(gap_bits);
 
             untracked(|| {
                 let u = ui_main.clone();
@@ -1289,20 +1319,20 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                     .flex_1()
                     .min_h_0()
                     .flex_row()
-                    .gap(px(if master_detail { spacing::LG } else { 0.0 }));
+                    .gap(px(if master_detail { gap } else { 0.0 }));
 
                 let show_collection = !(has_id_arg && !master_detail);
                 if show_collection {
                     let mut col_box = view().test_id("profiles-collection").min_w_0().min_h_0();
                     if master_detail {
-                        col_box = col_box.w(px(collection_w));
+                        col_box = col_box.w(px(collection_w + inset));
                     } else {
                         col_box = col_box.flex_1();
                     }
 
                     let search_box = view()
-                        .pl(px(list_inset))
-                        .pr(px(if master_detail { 0.0 } else { list_inset }))
+                        .pl(px(inset))
+                        .pr(px(if master_detail { 0.0 } else { inset }))
                         .pt(px(spacing::LG))
                         .pb(px(spacing::MD))
                         .child(search_field(
@@ -1318,148 +1348,187 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                     let sel_list = sel_state.clone();
                     let act_list = act_fn.clone();
                     let edit_list = edit_fn.clone();
-                    let list_body = dynamic(move || {
-                        let u = u_list.clone();
-                        let q_empty = query.with(String::is_empty);
-                        let filtered = filtered_profiles_memo.get();
-                        let pending_reqs = u.client.pending_requests();
-                        let cur_selected_id = sel_list.selected.get();
-                        let active_profile_opt = u
-                            .client
-                            .with_config(|c| c.and_then(|x| x.active_profile.clone()));
-
-                        let mut scroll_inner = view()
-                            .pl(px(list_inset))
-                            .pr(px(if master_detail { 0.0 } else { list_inset }))
-                            .pb(px(spacing::SECTION));
-
-                        if filtered.is_empty() {
-                            let action_btn = if q_empty {
-                                action_button(ActionProps {
-                                    label: u.tr("添加订阅", "Add subscription"),
-                                    icon: Some(IconName::Plus),
-                                    kind: ActionKind::Primary,
-                                    on_press: Rc::new(move || {
-                                        batch(|| {
-                                            import_error.set(String::new());
-                                            open.set(true);
-                                        });
-                                    }),
-                                    ..Default::default()
-                                })
-                            } else {
-                                action_button(ActionProps {
-                                    label: u.tr("清除搜索", "Clear search"),
-                                    kind: ActionKind::Secondary,
-                                    on_press: Rc::new(move || query.set(String::new())),
-                                    ..Default::default()
-                                })
-                            };
-                            let es = empty_state(
-                                if q_empty {
-                                    IconName::Rss
-                                } else {
-                                    IconName::Search
-                                },
-                                if q_empty {
-                                    u.tr("暂无配置", "No profiles")
-                                } else {
-                                    u.tr("没有匹配的配置", "No matching profiles")
-                                },
-                                Some(if q_empty {
-                                    u.t(
-                                        "添加订阅以获取代理节点与规则",
-                                        "Add a subscription to get proxy nodes and rules",
-                                    )
-                                } else {
-                                    u.t(
-                                        "尝试其他名称或订阅地址",
-                                        "Try another name or subscription URL",
-                                    )
-                                }),
-                                Some(action_btn),
-                            );
-                            scroll_inner = scroll_inner.child(list_surface(None, vec![es]));
-                        } else {
-                            let cmd_ready = u
-                                .client
-                                .domains()
-                                .ready_for_command(&[DomainName::Config, DomainName::Profiles]);
-                            for p in &filtered {
-                                let sel_s = sel_list.clone();
-                                let pid_sel = p.id.clone();
-                                let u_sel = u.clone();
-                                scroll_inner = scroll_inner.child(profile_row_view(
-                                    &u,
-                                    p.clone(),
-                                    cmd_ready,
-                                    is_profile_refreshing(&pending_reqs, p),
-                                    cur_selected_id == p.id,
-                                    master_detail,
-                                    false,
-                                    Rc::new(move || {
-                                        sel_s.selected.set(pid_sel.clone());
-                                        if !has_id_arg {
-                                            u_sel.navigate(Page::ProfileDetail, Some(&pid_sel));
-                                        }
-                                    }),
-                                    act_list.clone(),
-                                    edit_list.clone(),
-                                    Rc::new(move |prof| {
-                                        batch(|| {
-                                            exporting.set(Some(prof));
-                                            qr.set(None);
-                                        });
-                                    }),
-                                    Rc::new(move |err| refresh_error.set(err)),
-                                ));
-                            }
-                            if !master_detail && q_empty {
-                                let mut quick = view()
-                                    .test_id("profiles-quick-actions")
-                                    .pt(px(spacing::XS))
-                                    .gap(px(spacing::MD))
-                                    .child(feature_action_card(
-                                        Some("profiles-quick-import"),
-                                        IconName::ScanQrCode,
-                                        u.tr(
-                                            "扫码或粘贴链接导入",
-                                            "Scan QR or paste subscription URL",
-                                        ),
-                                        u.tr(
-                                            "支持订阅地址、YAML 文件与二维码",
-                                            "Subscription URL, YAML file or QR code",
-                                        ),
-                                        false,
-                                        Rc::new(move || {
-                                            batch(|| {
-                                                import_error.set(String::new());
-                                                open.set(true);
-                                            });
-                                        }),
-                                    ));
-                                if let Some(ref act_id) = active_profile_opt {
-                                    let u_ed = u.clone();
-                                    let aid = act_id.clone();
-                                    quick = quick.child(feature_action_card(
-                                        Some("profiles-quick-yaml"),
-                                        IconName::FilePenLine,
-                                        u.tr("编辑当前配置 YAML", "Edit active profile YAML"),
-                                        u.tr(
-                                            "语法高亮、查找替换与保存前校验",
-                                            "Syntax highlight, search and validation",
-                                        ),
-                                        false,
-                                        Rc::new(move || u_ed.edit_profile(&aid)),
-                                    ));
-                                }
-                                scroll_inner = scroll_inner.child(quick);
-                            }
+                    // Empty state and quick actions share the list's scroll owner.
+                    // Only mounted cells subscribe to row data, never the entire collection.
+                    let keys = computed(move || {
+                        let mut keys = filtered_profiles_memo.with(|all| {
+                            all.iter()
+                                .map(|p| format!("profile:{}", p.id))
+                                .collect::<Vec<_>>()
+                        });
+                        if keys.is_empty() {
+                            keys.push("empty".to_owned());
+                        } else if !master_detail && query.with(String::is_empty) {
+                            keys.push("actions".to_owned());
                         }
-                        scroll_inner.into_element()
+                        keys
                     });
-
-                    let list_scroll = scroll().test_id("profiles-list").flex_1().child(list_body);
+                    let list_scroll = list(
+                        move || keys.with(Vec::len),
+                        move |pos| {
+                            let u = u_list.clone();
+                            let sel_list = sel_list.clone();
+                            let act_list = act_list.clone();
+                            let edit_list = edit_list.clone();
+                            let row = computed(move || {
+                                filtered_profiles_memo.with(|all| all.get(pos.index()).cloned())
+                            });
+                            let menu_open = item_menu_state(move || {
+                                row.with(|p| p.as_ref().map(|x| x.id.clone()))
+                            });
+                            let is_selected = computed(move || {
+                                master_detail
+                                    && row.with(|p| {
+                                        p.as_ref()
+                                            .is_some_and(|x| selected_id.with(|id| id == &x.id))
+                                    })
+                            });
+                            dynamic(move || {
+                                let mut scroll_inner = view()
+                                    .w_full()
+                                    .pl(px(inset))
+                                    .pr(px(if master_detail { 0.0 } else { inset }));
+                                if let Some(ref p) = row.get() {
+                                    let sel_s = sel_list.clone();
+                                    let pid_sel = p.id.clone();
+                                    let u_sel = u.clone();
+                                    return scroll_inner
+                                        .child(profile_row_view(
+                                            menu_open,
+                                            &u,
+                                            p.clone(),
+                                            commands_ready.get(),
+                                            pending.with(|reqs| is_profile_refreshing(reqs, p)),
+                                            is_selected.get(),
+                                            master_detail,
+                                            false,
+                                            Rc::new(move || {
+                                                sel_s.selected.set(pid_sel.clone());
+                                                if !has_id_arg && !master_detail {
+                                                    u_sel.navigate(
+                                                        Page::ProfileDetail,
+                                                        Some(&pid_sel),
+                                                    );
+                                                }
+                                            }),
+                                            act_list.clone(),
+                                            edit_list.clone(),
+                                            Rc::new(move |prof| {
+                                                batch(|| {
+                                                    exporting.set(Some(prof));
+                                                    qr.set(None);
+                                                });
+                                            }),
+                                            Rc::new(move |err| refresh_error.set(err)),
+                                        ))
+                                        .into_element();
+                                }
+                                let q_empty = query.with(String::is_empty);
+                                if filtered_profiles_memo.with(Vec::is_empty) {
+                                    let action_btn = if q_empty {
+                                        action_button(ActionProps {
+                                            label: u.tr("添加订阅", "Add subscription"),
+                                            icon: Some(IconName::Plus),
+                                            kind: ActionKind::Primary,
+                                            on_press: Rc::new(move || {
+                                                batch(|| {
+                                                    import_error.set(String::new());
+                                                    open.set(true);
+                                                });
+                                            }),
+                                            ..Default::default()
+                                        })
+                                    } else {
+                                        action_button(ActionProps {
+                                            label: u.tr("清除搜索", "Clear search"),
+                                            kind: ActionKind::Secondary,
+                                            on_press: Rc::new(move || query.set(String::new())),
+                                            ..Default::default()
+                                        })
+                                    };
+                                    let es = empty_state(
+                                        if q_empty {
+                                            IconName::Rss
+                                        } else {
+                                            IconName::Search
+                                        },
+                                        if q_empty {
+                                            u.tr("暂无配置", "No profiles")
+                                        } else {
+                                            u.tr("没有匹配的配置", "No matching profiles")
+                                        },
+                                        Some(if q_empty {
+                                            u.t(
+                                                "添加订阅以获取代理节点与规则",
+                                                "Add a subscription to get proxy nodes and rules",
+                                            )
+                                        } else {
+                                            u.t(
+                                                "尝试其他名称或订阅地址",
+                                                "Try another name or subscription URL",
+                                            )
+                                        }),
+                                        Some(action_btn),
+                                    );
+                                    scroll_inner = scroll_inner.child(list_surface(None, vec![es]));
+                                } else {
+                                    if !master_detail && q_empty {
+                                        let mut quick = view()
+                                            .test_id("profiles-quick-actions")
+                                            .pt(px(spacing::XS))
+                                            .gap(px(spacing::MD))
+                                            .child(feature_action_card(
+                                                Some("profiles-quick-import"),
+                                                IconName::ScanQrCode,
+                                                u.tr(
+                                                    "扫码或粘贴链接导入",
+                                                    "Scan QR or paste subscription URL",
+                                                ),
+                                                u.tr(
+                                                    "支持订阅地址、YAML 文件与二维码",
+                                                    "Subscription URL, YAML file or QR code",
+                                                ),
+                                                false,
+                                                Rc::new(move || {
+                                                    batch(|| {
+                                                        import_error.set(String::new());
+                                                        open.set(true);
+                                                    });
+                                                }),
+                                            ));
+                                        if let Some(act_id) = u.client.with_config(|c| {
+                                            c.and_then(|x| x.active_profile.clone())
+                                        }) {
+                                            let u_ed = u.clone();
+                                            let aid = act_id;
+                                            quick = quick.child(feature_action_card(
+                                                Some("profiles-quick-yaml"),
+                                                IconName::FilePenLine,
+                                                u.tr(
+                                                    "编辑当前配置 YAML",
+                                                    "Edit active profile YAML",
+                                                ),
+                                                u.tr(
+                                                    "语法高亮、查找替换与保存前校验",
+                                                    "Syntax highlight, search and validation",
+                                                ),
+                                                false,
+                                                Rc::new(move || u_ed.edit_profile(&aid)),
+                                            ));
+                                        }
+                                        scroll_inner = scroll_inner.child(quick);
+                                    }
+                                }
+                                scroll_inner.into_element()
+                            })
+                        },
+                    )
+                    .test_id("profiles-list")
+                    .keys(move || keys.get())
+                    .estimated_item_size(px(96.0))
+                    .content_padding_bottom(px(spacing::SECTION))
+                    .flex_1()
+                    .min_h_0();
                     col_box = col_box.child(search_box).child(list_scroll);
                     ws = ws.child(col_box);
                 }
@@ -1469,13 +1538,13 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                     let sel_det = sel_state.clone();
                     let act_det = act_fn.clone();
                     let edit_det = edit_fn.clone();
+                    let menu_open = item_menu_state(move || Some(selected_id.get()));
                     let detail_body = dynamic(move || {
                         let u = u_det.clone();
-                        let cur_selected_id = sel_det.selected.get();
+                        let cur_selected_id = selected_id.get();
                         let selected_profile = profiles_memo
                             .with(|all| all.iter().find(|p| p.id == cur_selected_id).cloned());
-                        let filtered = filtered_profiles_memo.get();
-                        let pending_reqs = u.client.pending_requests();
+
                         let engine_meta = u.client.with_config(|c| {
                             match c.map(|x| x.vpn_options.engine.as_str()) {
                                 Some("auto") => u.tr("自动选择", "Auto"),
@@ -1486,8 +1555,13 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                         });
 
                         if let Some(sel) = selected_profile {
-                            let mut body_col = view().p(px(inset)).gap(px(spacing::SECTION));
-                            if !filtered.iter().any(|p| p.id == sel.id) {
+                            let mut body_col = view()
+                                .p(px(inset))
+                                .pl(px(if master_detail { 0.0 } else { inset }))
+                                .gap(px(spacing::SECTION));
+                            if !filtered_profiles_memo
+                                .with(|all| all.iter().any(|p| p.id == sel.id))
+                            {
                                 body_col = body_col.child(hint_text(
                                     u.tr(
                                         "当前订阅不在筛选结果中。已保留详情。",
@@ -1499,15 +1573,14 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                             let sel_s = sel_det.clone();
                             let pid_sel = sel.id.clone();
                             let u_sel = u.clone();
-                            let cmd_ready = u
-                                .client
-                                .domains()
-                                .ready_for_command(&[DomainName::Config, DomainName::Profiles]);
+                            let cmd_ready = commands_ready.get();
+                            let ref_now = pending.with(|reqs| is_profile_refreshing(reqs, &sel));
                             body_col = body_col.child(profile_row_view(
+                                menu_open,
                                 &u,
                                 sel.clone(),
                                 cmd_ready,
-                                is_profile_refreshing(&pending_reqs, &sel),
+                                ref_now,
                                 cur_selected_id == sel.id,
                                 master_detail,
                                 true,
@@ -1573,7 +1646,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                                     .child(detail_row(
                                         None,
                                         u.t("更新时间", "Updated"),
-                                        &timestamp(
+                                        timestamp(
                                             sel.last_refresh_at
                                                 .as_deref()
                                                 .or(sel.updated_at.as_deref()),
@@ -1623,7 +1696,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                                             .child(detail_row(
                                                 None,
                                                 u.t("到期时间", "Expires"),
-                                                &format_expiry(exp, &u),
+                                                format_expiry(exp, &u),
                                                 None,
                                                 false,
                                                 false,
@@ -1631,29 +1704,24 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                                             .into_element(),
                                     );
                                 }
-                                let used = info.upload_bytes.saturating_add(info.download_bytes);
-                                let usage_txt = if let Some(tot) = info.total_bytes {
-                                    format!("{} / {}", bytes_u64(used), bytes_u64(tot))
-                                } else {
-                                    bytes_u64(used)
-                                };
-                                let mut usage_col = view()
+                                let (usage, meter) = subscription_usage(
+                                    &u,
+                                    info,
+                                    &format!("profile-detail-usage-{}", sel.id),
+                                );
+                                let usage_col = view()
                                     .px(px(spacing::LG))
-                                    .py(px(12.0))
+                                    .py(px(spacing::MD))
                                     .gap(px(spacing::XS))
                                     .child(detail_row(
                                         None,
                                         u.t("已用流量", "Usage"),
-                                        &usage_txt,
+                                        usage,
                                         None,
                                         false,
                                         false,
-                                    ));
-                                if let Some(tot) = info.total_bytes {
-                                    usage_col = usage_col.child(meter_bar(
-                                        (used as f32 / tot.max(1) as f32).min(1.0),
-                                    ));
-                                }
+                                    ))
+                                    .children(meter);
                                 info_rows.push(usage_col.into_element());
                             }
 
@@ -1673,12 +1741,6 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                                     true,
                                 ));
                             }
-
-                            let cmd_ready = u
-                                .client
-                                .domains()
-                                .ready_for_command(&[DomainName::Config, DomainName::Profiles]);
-                            let ref_now = is_profile_refreshing(&pending_reqs, &sel);
 
                             if master_detail {
                                 let mut acts = Vec::new();
@@ -1997,6 +2059,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                         u_fields.tr("名称（可选）", "Name (optional)"),
                         name_sig,
                     );
+                    name_fp.id = Some("profile-import-name".to_owned());
                     name_fp.placeholder = Some(
                         u_fields.tr("留空时自动使用配置名称", "Leave blank to use profile name"),
                     );
@@ -2026,7 +2089,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                 )
                 .into_element();
 
-                let mut import_body = vec![
+                let import_body = vec![
                     tiles_el,
                     or_rule(u.tr("或粘贴订阅链接", "Or paste subscription URL")),
                     fields_el,
@@ -2066,19 +2129,24 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                         title: import_title,
                         subtitle: None,
                         on_close: close_import.clone(),
-                        footer: Some(action_row(vec![cancel_btn, submit_btn])),
+                        footer: Some(form_footer(vec![cancel_btn, submit_btn])),
                         content: import_body,
                     })
                 } else {
-                    import_body.push(
-                        view()
-                            .flex_row()
-                            .gap(px(8.0))
-                            .child(view().flex_1().child(cancel_btn))
-                            .child(view().flex_1().child(submit_btn))
-                            .into_element(),
-                    );
-                    bottom_sheet(import_title, None, close_import.clone(), import_body)
+                    sheet_with_footer(DialogProps {
+                        title: import_title,
+                        subtitle: None,
+                        on_close: close_import.clone(),
+                        footer: Some(
+                            view()
+                                .flex_row()
+                                .gap(px(spacing::SM))
+                                .child(cancel_btn)
+                                .child(submit_btn)
+                                .into_element(),
+                        ),
+                        content: import_body,
+                    })
                 }
             })
         })

@@ -190,9 +190,7 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
             let count = rows_now.len();
             let rows_rc = Rc::new(rows_now);
             let id_list = id_m.clone();
-            let vp_h = (window().height.0 * 0.4)
-                .min(DETAIL_VIEWPORT_HEIGHT)
-                .max(20.0);
+            let vp_h = (window().height.0 * 0.4).clamp(20.0, DETAIL_VIEWPORT_HEIGHT);
 
             let list_el = view()
                 .test_id(&format!("{id_m}-list"))

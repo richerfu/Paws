@@ -17,7 +17,7 @@ use crate::ui::context::{
     use_layout,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, TabOption, action_button, action_row, segmented_tabs,
+    ActionKind, ActionProps, SegmentWidth, TabOption, action_button, action_row, segmented_tabs,
 };
 use crate::ui::icons::{IconName, icon};
 use crate::ui::page_error::page_error;
@@ -423,8 +423,7 @@ pub fn dashboard_page() -> AnyElement {
                             },
                             Some("mode"),
                             busy,
-                            None,
-                            false,
+                            SegmentWidth::Full,
                             false,
                         )
                     })
@@ -885,27 +884,29 @@ pub fn dashboard_page() -> AnyElement {
                     let u_g = u.clone();
                     dynamic(move || {
                         if !has_groups_memo.get() {
-                            let u_add2 = u_g.clone();
+                            let active = u_g
+                                .client
+                                .with_config(|c| c.is_some_and(|x| x.active_profile.is_some()));
+                            let (title, hint) = if active {
+                                (
+                                    u_g.tr("暂无策略组", "No policy groups"),
+                                    u_g.t(
+                                        "当前订阅没有可选择的策略组",
+                                        "The current subscription has no selectable groups.",
+                                    ),
+                                )
+                            } else {
+                                (
+                                    u_g.tr("尚未选择订阅", "No subscription selected"),
+                                    u_g.t(
+                                        "添加并启用订阅后即可选择节点",
+                                        "Add and activate a subscription to select nodes.",
+                                    ),
+                                )
+                            };
                             list_surface(
                                 None,
-                                vec![empty_state(
-                                    IconName::Rss,
-                                    u_g.tr("尚未选择订阅", "No subscription selected"),
-                                    Some(u_g.t(
-                                        "添加并启用订阅后即可选择节点",
-                                        "Add and activate a subscription to select nodes",
-                                    )),
-                                    Some(action_button(ActionProps {
-                                        label: u_g.tr("添加订阅…", "Add subscription…"),
-                                        icon: Some(IconName::Plus),
-                                        kind: ActionKind::Primary,
-                                        on_press: Rc::new(move || {
-                                            u_add2.navigate(Page::Profiles, None);
-                                            u_add2.import_intent.update(|v| *v += 1);
-                                        }),
-                                        ..Default::default()
-                                    })),
-                                )],
+                                vec![empty_state(IconName::Rss, title, Some(hint), None)],
                             )
                         } else {
                             summary_policy_groups()
@@ -1161,7 +1162,7 @@ fn dns_sections_view(
                 detail_row(
                     None,
                     &q.name,
-                    &format!("{} · {}", q.record_type, q.count),
+                    format!("{} · {}", q.record_type, q.count),
                     None,
                     false,
                     false,
@@ -1470,9 +1471,7 @@ fn throughput_metric_tile_reactive(
 
 fn traffic_nav_row_reactive(
     test_id_str: &str,
-    ic: IconName,
-    badge_bg: AdaptiveColor,
-    badge_fg: AdaptiveColor,
+    badge: AnyElement,
     title: String,
     subtitle: impl Fn() -> String + 'static,
     trailing: impl Fn() -> String + 'static,
@@ -1503,7 +1502,7 @@ fn traffic_nav_row_reactive(
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
-                .child(soft_icon_badge(ic, badge_bg, badge_fg))
+                .child(badge)
                 .child(
                     view()
                         .flex_1()
@@ -1531,7 +1530,7 @@ fn traffic_nav_row_reactive(
             view()
                 .flex_shrink(1.0)
                 .min_w_0()
-                .max_w(percentage(46.0))
+                .max_w(percentage(0.46))
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
@@ -1961,9 +1960,7 @@ pub fn traffic_page() -> AnyElement {
                 let mut diag_rows = vec![
                     traffic_nav_row_reactive(
                         "traffic-connections",
-                        IconName::ListFilter,
-                        Palette::info_fill(),
-                        Palette::INFO,
+                        soft_icon_badge(IconName::ListFilter, Palette::info_fill(), Palette::INFO),
                         u.tr("连接", "Connections"),
                         move || {
                             let (avail, _, down_b, up_b) = conn_summary_memo.get();
@@ -1989,9 +1986,7 @@ pub fn traffic_page() -> AnyElement {
                     ),
                     traffic_nav_row_reactive(
                         "traffic-requests",
-                        IconName::History,
-                        Palette::violet_fill(),
-                        Palette::VIOLET,
+                        soft_icon_badge(IconName::History, Palette::violet_fill(), Palette::VIOLET),
                         u.tr("请求历史", "Request history"),
                         move || req_sub.clone(),
                         move || req_trail.clone(),
@@ -2005,9 +2000,7 @@ pub fn traffic_page() -> AnyElement {
                     let unavail_dns = unavailable.clone();
                     diag_rows.push(traffic_nav_row_reactive(
                         "traffic-dns",
-                        IconName::Globe,
-                        Palette::success_fill(),
-                        Palette::SUCCESS,
+                        soft_icon_badge(IconName::Globe, Palette::success_fill(), Palette::SUCCESS),
                         u.tr("DNS 与控制器诊断", "DNS and controller diagnostics"),
                         move || {
                             let diag = ctrl_diag_memo.get();

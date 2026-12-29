@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use nsh_base::{button, dialog, tab, tabs};
-use nsh_core::element::input;
+use nsh_base::{button, checkbox, dialog, radio, switch, tab, tabs};
+use nsh_core::element::{IntoReactive, Reactive, input};
 use nsh_core::prelude::*;
 
 use super::context::{OverlayGuard, open_external_url, try_use_app};
@@ -14,8 +14,8 @@ use super::tokens::{
     Palette, control_box, control_compact, control_field, control_height, control_icon,
     control_large, control_menu_radius, control_menu_row, control_row, control_row_padding,
     control_segment, control_segment_small, control_select, control_small, font_note, font_sm,
-    font_xs, hit_slop, pointer, radius_card, radius_control, radius_lg, radius_md, radius_sm,
-    spacing, use_wide_popover,
+    font_xs, hit_slop, motion, pointer, radius_card, radius_control, radius_lg, radius_md,
+    radius_sm, spacing, use_wide_popover,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,6 +74,7 @@ pub fn action_button(props: ActionProps) -> AnyElement {
 
     let mut btn = button()
         .accessibility_label(props.label.clone())
+        .max_w(percentage(1.0))
         .disabled(disabled)
         .busy(props.loading)
         .hit_slop(EdgeInsets::all(px(hit_slop(min_h))))
@@ -96,6 +97,8 @@ pub fn action_button(props: ActionProps) -> AnyElement {
         }))
         .border_curve(BorderCurve::Continuous)
         .border_1()
+        .transition_colors()
+        .duration(motion::feedback)
         .focus_visible(focus_ring);
 
     if let Some(ref id) = props.id {
@@ -173,7 +176,9 @@ pub fn action_button(props: ActionProps) -> AnyElement {
     btn.on_press(move || on_press())
         .child(
             text(props.label)
-                .number_of_lines(1)
+                .min_w_0()
+                .flex_shrink(1.0)
+                .number_of_lines(2)
                 .text_size(px(if props.small { font_note() } else { font_sm() }))
                 .line_height(px(if props.small { 18.0 } else { 20.0 }))
                 .font_weight(if props.kind == ActionKind::Ghost {
@@ -184,6 +189,11 @@ pub fn action_button(props: ActionProps) -> AnyElement {
                 .text_color(fg),
         )
         .into_element()
+}
+
+/// The workspace already reserves the safe area below secondary pages.
+pub fn keyboard_inset() -> Points {
+    px((keyboard_height().0 - safe_area().bottom.0).max(0.0))
 }
 
 pub fn action_row(children: Vec<AnyElement>) -> AnyElement {
@@ -215,7 +225,7 @@ pub fn icon_button(props: IconBtnProps) -> AnyElement {
     let disabled = props.disabled || props.loading;
     let on_press = props.on_press;
     let mut btn = button()
-        .accessibility_label(props.label)
+        .accessibility_label(props.label.clone())
         .disabled(disabled)
         .busy(props.loading)
         .hit_slop(EdgeInsets::all(px(hit_slop(sz))))
@@ -233,6 +243,24 @@ pub fn icon_button(props: IconBtnProps) -> AnyElement {
 
     if let Some(ref id) = props.id {
         btn = btn.test_id(id);
+    }
+    if pointer() {
+        btn = btn.tooltip(
+            nsh_base::tooltip().child(
+                view()
+                    .px(px(spacing::SM))
+                    .py(px(spacing::XS))
+                    .rounded(px(radius_sm()))
+                    .bg(Palette::POPOVER)
+                    .border_1()
+                    .border_color(Palette::BORDER)
+                    .child(
+                        text(props.label)
+                            .text_size(px(font_xs()))
+                            .text_color(Palette::TEXT),
+                    ),
+            ),
+        );
     }
     if !disabled {
         btn = btn
@@ -282,11 +310,11 @@ pub fn external_link_button(
         .hover(|s| s.bg(Palette::hover()))
         .active(|s| s.bg(Palette::SOFT))
         .on_press(move || open_external_url(&url_str))
+        .max_w(percentage(1.0))
         .child(
             text(label_str)
-                .flex_1()
+                .flex_shrink(1.0)
                 .min_w_0()
-                .number_of_lines(1)
                 .text_size(px(font_sm()))
                 .line_height(px(20.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -537,20 +565,59 @@ pub fn search_field(
     text_field(fp)
 }
 
+pub enum ChoiceRow {
+    Plain,
+    Divided,
+    Inset { divider: bool },
+}
+
+impl ChoiceRow {
+    fn padding(&self) -> f32 {
+        if matches!(self, Self::Inset { .. }) {
+            spacing::MD
+        } else {
+            0.0
+        }
+    }
+
+    fn divider(&self) -> bool {
+        matches!(self, Self::Divided | Self::Inset { divider: true })
+    }
+}
+
+fn choice_label(title: &str, subtitle: Option<&str>) -> AnyElement {
+    let mut text_col = view().flex_1().min_w_0().gap(px(spacing::XXS)).child(
+        text(title.to_owned())
+            .text_size(px(font_sm()))
+            .line_height(px(20.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(Palette::TEXT),
+    );
+    if let Some(sub) = subtitle
+        && !sub.is_empty()
+    {
+        text_col = text_col.child(
+            text(sub.to_owned())
+                .text_size(px(font_note()))
+                .line_height(px(18.0))
+                .text_color(Palette::MUTED),
+        );
+    }
+
+    text_col.into_element()
+}
+
 pub fn toggle_switch(
     id: Option<&str>,
     title: impl Into<String>,
     subtitle: Option<&str>,
     value: impl Fn() -> bool + 'static,
     disabled: bool,
-    inset_row: bool,
-    divider: bool,
+    layout: ChoiceRow,
     on_change: impl Fn(bool) + 'static,
 ) -> AnyElement {
     let title_str = title.into();
-    let val_fn = Rc::new(value);
-    let cb = Rc::new(on_change);
-    let min_h = if pointer() { 40.0 } else { control_row() };
+    let min_h = control_row();
     let py_v = if pointer() {
         control_row_padding() - 1.0
     } else {
@@ -560,88 +627,64 @@ pub fn toggle_switch(
     let track_h = if pointer() { 22.0 } else { 26.0 };
     let knob_sz = if pointer() { 18.0 } else { 22.0 };
 
-    let mut text_col = view().flex_1().min_w_0().gap(px(spacing::XXS)).child(
-        text(title_str.clone())
-            .text_size(px(font_sm()))
-            .line_height(px(20.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(Palette::TEXT),
-    );
-    if let Some(sub) = subtitle
-        && !sub.is_empty()
-    {
-        text_col = text_col.child(
-            text(sub.to_owned())
-                .text_size(px(font_note()))
-                .line_height(px(18.0))
-                .text_color(Palette::MUTED),
-        );
-    }
-
-    let val_pill = val_fn.clone();
-    let val_press = val_fn.clone();
-    let cb_press = cb.clone();
-    let track = dynamic(move || {
-        let on = val_pill();
-        let is_dark = dark();
-        let finish = if on {
-            FinishKind::Accent
-        } else {
-            FinishKind::Track
-        };
-        let knob_fin = if on {
-            FinishKind::KnobOn
-        } else {
-            FinishKind::Knob
-        };
-        let mut knob = view()
-            .w(px(knob_sz))
-            .h(px(knob_sz))
-            .rounded(px(9999.0))
-            .border_1();
-        knob = apply_finish(knob, knob_fin);
-
-        let mut pill = view()
-            .w(px(track_w))
-            .h(px(track_h))
-            .rounded(px(9999.0))
-            .p(px(2.0))
-            .border_1()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .bg(if on {
-                Palette::BRAND_FILL
-            } else {
-                Palette::TRACK
-            })
-            .shadow(finish_shadows(finish, is_dark));
-        pill = if on {
-            pill.border_color(Palette::BRAND_BORDER)
-                .child(view().flex_1())
-                .child(knob)
-        } else {
-            pill.border_color(Palette::TRACK_BORDER).child(knob)
-        };
-        pill
-    });
-
-    let mut row = view()
-        .role(AccessibilityRole::Switch)
-        .label(title_str)
+    let text_col = choice_label(&title_str, subtitle);
+    let checked = computed(value);
+    let mut row = switch()
+        .accessibility_label(title_str)
+        .checked(checked)
+        .on_change(move |&on: &bool| on_change(on))
+        .track_style(move |s| {
+            s.w(px(track_w))
+                .h(px(track_h))
+                .flex_shrink_0()
+                .rounded(px(track_h / 2.0))
+                .border_1()
+                .p(px(1.0))
+                .border_color(move || {
+                    if checked.get() {
+                        Palette::BRAND_BORDER
+                    } else {
+                        Palette::TRACK_BORDER
+                    }
+                })
+                .bg(move || {
+                    if checked.get() {
+                        Palette::BRAND_FILL
+                    } else {
+                        Palette::TRACK
+                    }
+                })
+                .transition_colors()
+                .duration(motion::feedback)
+        })
+        .thumb_style(move |s| {
+            s.size(px(knob_sz))
+                .rounded(px(knob_sz / 2.0))
+                .bg(Palette::KNOB)
+                .border_1()
+                .border_color(Palette::BORDER)
+                .translate_x(move || {
+                    px(if checked.get() {
+                        track_w - track_h
+                    } else {
+                        0.0
+                    })
+                })
+                .transition_transform()
+                .duration(motion::feedback)
+        })
         .disabled(disabled)
         .w_full()
         .min_w_0()
         .min_h(px(min_h))
-        .px(px(if inset_row { spacing::MD } else { 0.0 }))
+        .px(px(layout.padding()))
         .py(px(py_v))
-        .flex_row()
+        .flex_row_reverse()
         .items_center()
         .gap(px(spacing::MD))
-        .focus_visible(focus_ring)
-        .on_press(move || cb_press(!val_press()));
+        .focus_visible(focus_ring);
 
-    if divider {
+    if layout.divider() {
         row = row.border_b_1().border_color(Palette::LINE);
     }
     if !disabled {
@@ -654,7 +697,7 @@ pub fn toggle_switch(
     if let Some(tid) = id {
         row = row.test_id(tid);
     }
-    row.child(text_col).child(track).into_element()
+    row.child(text_col).into_element()
 }
 
 pub fn check_box(
@@ -663,14 +706,13 @@ pub fn check_box(
     subtitle: Option<&str>,
     value: impl Fn() -> bool + 'static,
     disabled: bool,
-    inset_row: bool,
-    divider: bool,
+    layout: ChoiceRow,
     on_change: impl Fn(bool) + 'static,
 ) -> AnyElement {
     let lbl = label.into();
-    let val_fn = Rc::new(value);
-    let cb = Rc::new(on_change);
-    let min_h = if pointer() { 40.0 } else { control_row() };
+    let checked = computed(value);
+    let text_col = choice_label(&lbl, subtitle);
+    let min_h = control_row();
     let py_v = if pointer() {
         control_row_padding() - 1.0
     } else {
@@ -678,71 +720,40 @@ pub fn check_box(
     };
     let box_sz = control_box();
 
-    let val_mark = val_fn.clone();
-    let box_el = dynamic(move || {
-        let checked = val_mark();
-        let mut el = view()
-            .w(px(box_sz))
-            .h(px(box_sz))
-            .rounded(px(radius_sm()))
-            .border_curve(BorderCurve::Continuous)
-            .border_1()
-            .items_center()
-            .justify_center()
-            .border_color(if checked {
-                Palette::BRAND_BORDER
-            } else {
-                Palette::FIELD_BORDER
-            })
-            .bg(if checked {
-                Palette::BRAND_FILL
-            } else {
-                Palette::FIELD
-            });
-        if checked {
-            el = apply_finish(el, FinishKind::Accent).child(icon(
-                IconName::Check,
-                13.0,
-                Palette::PRIMARY_TEXT,
-            ));
-        }
-        el
-    });
-
-    let mut text_col = view().flex_1().min_w_0().gap(px(spacing::XXS)).child(
-        text(lbl.clone())
-            .text_size(px(font_sm()))
-            .line_height(px(20.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(Palette::TEXT),
-    );
-    if let Some(sub) = subtitle
-        && !sub.is_empty()
-    {
-        text_col = text_col.child(
-            text(sub.to_owned())
-                .text_size(px(font_note()))
-                .line_height(px(18.0))
-                .text_color(Palette::MUTED),
-        );
-    }
-
-    let val_press = val_fn.clone();
-    let mut row = view()
-        .role(AccessibilityRole::Checkbox)
-        .label(lbl)
+    let mut row = checkbox()
+        .accessibility_label(lbl)
+        .checked(checked)
+        .on_change(move |&next: &bool| on_change(next))
+        .indicator_style(move |s| {
+            s.size(px(box_sz))
+                .flex_shrink_0()
+                .rounded(px(radius_sm()))
+                .border_curve(BorderCurve::Continuous)
+                .border_1()
+                .items_center()
+                .justify_center()
+                .border_color(Palette::FIELD_BORDER)
+                .bg(Palette::FIELD)
+                .checked(|s| {
+                    s.border_color(Palette::BRAND_BORDER)
+                        .bg(Palette::BRAND_FILL)
+                })
+        })
+        .indicator(when(
+            move || checked.get(),
+            || icon(IconName::Check, 13.0, Palette::PRIMARY_TEXT),
+        ))
         .disabled(disabled)
         .w_full()
         .min_w_0()
         .min_h(px(min_h))
-        .px(px(if inset_row { spacing::MD } else { 0.0 }))
+        .px(px(layout.padding()))
         .py(px(py_v))
         .flex_row()
         .items_center()
         .gap(px(spacing::MD))
-        .focus_visible(focus_ring)
-        .on_press(move || cb(!val_press()));
-    if divider {
+        .focus_visible(focus_ring);
+    if layout.divider() {
         row = row.border_b_1().border_color(Palette::LINE);
     }
     if !disabled {
@@ -755,7 +766,7 @@ pub fn check_box(
     if let Some(tid) = id {
         row = row.test_id(tid);
     }
-    row.child(box_el).child(text_col).into_element()
+    row.child(text_col).into_element()
 }
 
 pub fn radio_mark(selected: bool) -> AnyElement {
@@ -810,6 +821,7 @@ impl ChoiceOption {
 }
 
 pub fn radio_group(
+    label: String,
     options: Vec<ChoiceOption>,
     value: impl Fn() -> String + 'static,
     on_change: impl Fn(String) + 'static,
@@ -833,7 +845,8 @@ pub fn radio_group(
 
         let mark_val = opt_val.clone();
         let mark_vf = vf.clone();
-        let mark_view = dynamic(move || radio_mark(mark_vf() == mark_val));
+        let checked = computed(move || mark_vf() == mark_val);
+        let mark_view = dynamic(move || radio_mark(checked.get()));
 
         let mut text_col = view().flex_1().min_w_0().gap(px(spacing::XXS)).child(
             text(opt_lbl.clone())
@@ -854,9 +867,9 @@ pub fn radio_group(
         }
 
         let click_val = opt_val.clone();
-        let mut row = view()
-            .role(AccessibilityRole::Radio)
-            .label(opt_lbl)
+        let mut row = radio()
+            .accessibility_label(opt_lbl)
+            .checked(checked)
             .disabled(opt_dis)
             .w_full()
             .min_w_0()
@@ -873,7 +886,7 @@ pub fn radio_group(
             .items_center()
             .gap(px(spacing::MD))
             .focus_visible(focus_ring)
-            .on_press(move || cb(click_val.clone()));
+            .on_change(move |_: &bool| cb(click_val.clone()));
 
         if inset_row && !last {
             row = row.border_b_1().border_color(Palette::LINE);
@@ -891,8 +904,9 @@ pub fn radio_group(
         children.push(row.child(text_col).child(mark_view).into_element());
     }
 
-    view()
-        .role(AccessibilityRole::Radiogroup)
+    nsh_base::radio_group()
+        .accessibility_label(label)
+        .axis(nsh_core::geometry::Axis::Vertical)
         .w_full()
         .gap(px(if inset_row { 0.0 } else { spacing::XXS }))
         .children(children)
@@ -932,13 +946,15 @@ pub fn choice_tile(
         .accessibility_label(title_str.clone())
         .disabled(is_dis)
         .busy(loading)
+        .flex_1()
+        .min_w_0()
         .p(px(spacing::MD))
         .gap(px(spacing::MD))
         .rounded(px(radius_lg()))
         .border_curve(BorderCurve::Continuous)
         .border_1()
         .focus_visible(focus_ring)
-        .on_press(move || on_press());
+        .on_press(on_press);
     tile = apply_finish(tile, FinishKind::Raised);
     if !is_dis {
         tile = tile
@@ -1012,23 +1028,31 @@ impl TabOption {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SegmentWidth {
+    Full,
+    Inline,
+    Flex,
+}
+
+impl SegmentWidth {
+    pub fn inline_if(inline: bool) -> Self {
+        if inline { Self::Inline } else { Self::Full }
+    }
+}
+
 pub fn segmented_tabs(
     options: Vec<TabOption>,
     value: impl Fn() -> String + 'static,
     on_change: impl Fn(String) + 'static,
     id_prefix: Option<&str>,
     disabled: bool,
-    inline: Option<bool>,
-    flex_grow: bool,
+    width: SegmentWidth,
     small: bool,
 ) -> AnyElement {
     let val_fn = Rc::new(value);
     let on_chg = Rc::new(on_change);
-    let is_inline = if flex_grow {
-        false
-    } else {
-        inline.unwrap_or(small)
-    };
+    let is_inline = width == SegmentWidth::Inline;
     let h = if small {
         control_segment_small()
     } else {
@@ -1113,10 +1137,21 @@ pub fn segmented_tabs(
         let mut t = tab()
             .selected(move || vf_sel() == ov_sel)
             .accessibility_label(opt.label.clone())
+            .hit_slop(EdgeInsets {
+                top: px(hit_slop(h - 6.0)),
+                bottom: px(hit_slop(h - 6.0)),
+                ..Default::default()
+            })
             .disabled(disabled)
             .focus_visible(focus_ring)
             .on_press(move || cb(ov_press.clone()))
             .child(content);
+        if !disabled {
+            t = t
+                .rounded(px(radius_sm()))
+                .hover(|s| s.bg(Palette::hover()))
+                .active(|s| s.bg(Palette::SOFT));
+        }
         if !is_inline {
             t = t.flex_1().min_w_0();
         }
@@ -1130,7 +1165,7 @@ pub fn segmented_tabs(
     }
 
     let mut container = tabs()
-        .max_w(percentage(100.0))
+        .max_w(percentage(1.0))
         .min_h(px(h))
         .p(px(2.0))
         .flex_row()
@@ -1139,97 +1174,13 @@ pub fn segmented_tabs(
         .border_curve(BorderCurve::Continuous)
         .border_1()
         .border_color(Palette::BORDER);
-    if flex_grow {
+    if width == SegmentWidth::Flex {
         container = container.flex_1().min_w_0();
     } else if !is_inline {
         container = container.w_full();
     }
     container = apply_finish(container, FinishKind::Track);
     container.children(list_items).into_element()
-}
-
-pub fn filter_chips(
-    options: Vec<TabOption>,
-    value: impl Fn() -> String + 'static,
-    on_change: impl Fn(String) + 'static,
-    id_prefix: Option<&str>,
-    trailing: Option<AnyElement>,
-) -> AnyElement {
-    let val_fn = Rc::new(value);
-    let on_chg = Rc::new(on_change);
-    let prefix = id_prefix.map(ToOwned::to_owned);
-    let mut chips = Vec::with_capacity(options.len());
-    for opt in options {
-        let ov = opt.value.clone();
-        let lbl = opt.label.clone();
-        let vf = val_fn.clone();
-        let cb = on_chg.clone();
-        let tid = prefix.as_ref().map(|p| format!("{p}-{}", ov));
-        let ov_sel = ov.clone();
-        let ov_act = ov.clone();
-        let vf_sel = val_fn.clone();
-        let is_dark = dark();
-
-        let mut btn = button()
-            .selected(move || vf_sel() == ov_sel)
-            .accessibility_label(lbl.clone())
-            .focus_visible(focus_ring)
-            .min_h(px(if pointer() { 24.0 } else { 30.0 }))
-            .px(px(if pointer() { 9.0 } else { 11.0 }))
-            .rounded(px(if pointer() { 6.0 } else { 8.0 }))
-            .border_curve(BorderCurve::Continuous)
-            .border_1()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .on_press(move || cb(ov_act.clone()))
-            .child(dynamic(move || {
-                let active = vf() == ov;
-                let mut inner = view()
-                    .w_full()
-                    .h_full()
-                    .flex_row()
-                    .items_center()
-                    .justify_center();
-                let _ = is_dark;
-                inner = inner.child(
-                    text(lbl.clone())
-                        .text_size(px(font_xs()))
-                        .line_height(px(16.0))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active {
-                            Palette::TEXT
-                        } else {
-                            Palette::MUTED
-                        }),
-                );
-                inner
-            }));
-        let vf_fin = val_fn.clone();
-        let ov_fin = opt.value.clone();
-        if vf_fin() == ov_fin {
-            btn = apply_finish(btn, FinishKind::On);
-        } else {
-            btn = apply_finish(btn, FinishKind::Raised);
-        }
-        if let Some(id) = tid {
-            btn = btn.test_id(&id);
-        }
-        chips.push(btn.into_element());
-    }
-
-    view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
-        .children(chips)
-        .children(trailing)
-        .into_element()
 }
 
 pub struct DialogProps {
@@ -1243,7 +1194,6 @@ pub struct DialogProps {
 pub fn dialog_modal(props: DialogProps) -> AnyElement {
     let layer = use_notification_layer();
     let wide = use_wide_popover() || is_desktop();
-    let insets = safe_area();
     let dismiss_lbl = try_use_app()
         .map(|u| u.tr("关闭通知", "Dismiss notification"))
         .unwrap_or_else(|| "Dismiss notification".to_owned());
@@ -1277,7 +1227,7 @@ pub fn dialog_modal(props: DialogProps) -> AnyElement {
     let mut card_box = view()
         .w_full()
         .max_w(px(if wide { 460.0 } else { 520.0 }))
-        .max_h(percentage(85.0))
+        .max_h(move || percentage(if keyboard_height().0 > 0.0 { 1.0 } else { 0.85 }))
         .rounded(px(radius_card()))
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::PANEL)
@@ -1317,10 +1267,10 @@ pub fn dialog_modal(props: DialogProps) -> AnyElement {
         .flex_1()
         .items_center()
         .justify_center()
-        .pt(px(insets.top.0 + spacing::LG))
-        .pb(px(insets.bottom.0 + spacing::LG))
-        .pl(px(insets.left.0 + spacing::LG))
-        .pr(px(insets.right.0 + spacing::LG))
+        .pt_safe_area_plus(px(spacing::LG))
+        .pb(move || px(keyboard_height().0.max(safe_area().bottom.0) + spacing::LG))
+        .pl_safe_area_plus(px(spacing::LG))
+        .pr_safe_area_plus(px(spacing::LG))
         .child(
             view()
                 .absolute()
@@ -1354,9 +1304,24 @@ pub fn bottom_sheet(
     on_close: Rc<dyn Fn()>,
     children: Vec<AnyElement>,
 ) -> AnyElement {
-    let title_str = title.into();
+    sheet_with_footer(DialogProps {
+        title: title.into(),
+        subtitle: subtitle.map(str::to_owned),
+        on_close,
+        footer: None,
+        content: children,
+    })
+}
+
+pub fn sheet_with_footer(props: DialogProps) -> AnyElement {
+    let DialogProps {
+        title: title_str,
+        subtitle,
+        on_close,
+        content,
+        footer,
+    } = props;
     let layer = use_notification_layer();
-    let insets = safe_area();
     let dismiss_lbl = try_use_app()
         .map(|u| u.tr("关闭通知", "Dismiss notification"))
         .unwrap_or_else(|| "Dismiss notification".to_owned());
@@ -1376,7 +1341,7 @@ pub fn bottom_sheet(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(Palette::TEXT),
     );
-    if let Some(sub) = subtitle
+    if let Some(sub) = subtitle.as_deref()
         && !sub.is_empty()
     {
         head_col = head_col.child(
@@ -1390,7 +1355,7 @@ pub fn bottom_sheet(
     let mut sheet = view()
         .w_full()
         .max_w(px(560.0))
-        .max_h(percentage(82.0))
+        .max_h(move || percentage(if keyboard_height().0 > 0.0 { 1.0 } else { 0.82 }))
         .rounded_t(px(radius_card()))
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::PANEL)
@@ -1398,7 +1363,7 @@ pub fn bottom_sheet(
         .border_color(Palette::BORDER)
         .pt(px(spacing::MD))
         .px(px(spacing::LG))
-        .pb(px(insets.bottom.0.max(spacing::LG)))
+        .pb(move || px(safe_area().bottom.0.max(spacing::LG)))
         .gap(px(spacing::MD))
         .child(
             view()
@@ -1426,11 +1391,19 @@ pub fn bottom_sheet(
                 })),
         )
         .child(
-            scroll()
-                .flex_shrink(1.0)
-                .min_h_0()
-                .child(view().gap(px(2.0)).children(children)),
+            scroll().flex_shrink(1.0).min_h_0().child(
+                view()
+                    .gap(px(if footer.is_some() {
+                        spacing::MD
+                    } else {
+                        spacing::XXS
+                    }))
+                    .children(content),
+            ),
         );
+    if let Some(footer) = footer {
+        sheet = sheet.child(footer);
+    }
     sheet = apply_finish(sheet, FinishKind::Overlay);
 
     dialog()
@@ -1440,6 +1413,11 @@ pub fn bottom_sheet(
         .child(
             view()
                 .flex_1()
+                .pt_safe_area()
+                .pl_safe_area()
+                .pr_safe_area()
+                // The sheet already pads its content by the bottom safe area.
+                .pb(keyboard_inset)
                 .justify_end()
                 .items_center()
                 .child(
@@ -1467,10 +1445,11 @@ pub fn sheet_action_item(
     ic: Option<IconName>,
     danger: bool,
     selected: bool,
-    disabled: bool,
+    disabled: impl IntoReactive<bool>,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
     let lbl = label.into();
+    let disabled = disabled.into_reactive();
     let fg = if danger {
         Palette::DANGER
     } else if selected {
@@ -1480,7 +1459,8 @@ pub fn sheet_action_item(
     };
     let mut row = button()
         .accessibility_label(lbl.clone())
-        .disabled(disabled)
+        .disabled(disabled.clone())
+        .opacity(disabled.map(|off| if off { 0.5_f32 } else { 1.0 }))
         .w_full()
         .min_h(px(control_row()))
         .px(px(spacing::MD))
@@ -1491,14 +1471,9 @@ pub fn sheet_action_item(
         .items_center()
         .gap(px(spacing::MD))
         .focus_visible(focus_ring)
-        .on_press(move || on_press());
-    if !disabled {
-        row = row
-            .hover(|s| s.bg(Palette::hover()))
-            .active(|s| s.bg(Palette::SOFT));
-    } else {
-        row = row.opacity(0.5);
-    }
+        .hover(|s| s.bg(Palette::hover()))
+        .active(|s| s.bg(Palette::SOFT))
+        .on_press(on_press);
     if selected {
         row = row.bg(Palette::accent_fill());
     }
@@ -1532,20 +1507,25 @@ pub struct ObjectCommand {
     pub label: String,
     pub icon: Option<IconName>,
     pub danger: bool,
-    pub disabled: bool,
+    pub disabled: Reactive<bool>,
     pub run: Rc<dyn Fn()>,
 }
 
-pub fn object_menu(
-    id: Option<&str>,
-    title: impl Into<String>,
-    commands: Vec<ObjectCommand>,
-    small_trigger: bool,
-) -> AnyElement {
-    object_menu_controlled(id, title, commands, small_trigger, signal(false))
+/// A virtual cell can be reassigned to another item. Only close its menu
+/// when the *identity* changes, never for telemetry or command readiness.
+pub fn item_menu_state(key: impl Fn() -> Option<String> + 'static) -> Signal<bool> {
+    let key = computed(key);
+    let open = signal(false);
+    effect(move || {
+        key.with(|_| ());
+        if open.get_untracked() {
+            open.set(false);
+        }
+    });
+    open
 }
 
-pub fn object_menu_controlled(
+pub fn object_menu(
     id: Option<&str>,
     title: impl Into<String>,
     commands: Vec<ObjectCommand>,
@@ -1572,6 +1552,7 @@ pub fn object_menu_controlled(
         .focus_visible(focus_ring)
         .hover(|s| s.bg(Palette::hover()))
         .active(|s| s.bg(Palette::SOFT))
+        .style_when(move || open.get(), |s| s.bg(Palette::accent_fill()))
         .on_press(move || open.set(true))
         .child(icon(IconName::Ellipsis, 17.0, Palette::MUTED));
 
@@ -1598,7 +1579,10 @@ pub fn object_menu_controlled(
                     let mut item = button()
                         .test_id(&c.id)
                         .accessibility_label(c.label.clone())
-                        .disabled(c.disabled)
+                        .disabled(c.disabled.clone())
+                        .opacity(c.disabled.map(|off| if off { 0.45_f32 } else { 1.0 }))
+                        .hover(|s| s.bg(Palette::hover()))
+                        .active(|s| s.bg(Palette::SOFT))
                         .w_full()
                         .min_h(px(row_h))
                         .px(px(spacing::SM))
@@ -1613,13 +1597,6 @@ pub fn object_menu_controlled(
                             ov_press.release_now();
                             (c.run)();
                         });
-                    if !c.disabled {
-                        item = item
-                            .hover(|s| s.bg(Palette::hover()))
-                            .active(|s| s.bg(Palette::SOFT));
-                    } else {
-                        item = item.opacity(0.45);
-                    }
                     if let Some(ic) = c.icon {
                         item = item.child(icon(ic, 14.0, fg));
                     }

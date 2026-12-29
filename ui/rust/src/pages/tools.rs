@@ -8,15 +8,14 @@ use serde_json::json;
 
 use crate::about::ABOUT_LINKS;
 use crate::connection_state::connection_state;
-use crate::model::ThemeMode;
-use crate::product_copy::copy_pair;
+use crate::model::{ImportedFile, ThemeMode};
 use crate::proxy_groups::is_manual_selector;
 use crate::ui::context::{
     ConfirmationOptions, Page, confirm_action, copy_text, use_app, use_draft_guard, use_layout,
     use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, ChoiceOption, FieldProps, action_button, action_row,
+    ActionKind, ActionProps, ChoiceOption, ChoiceRow, FieldProps, action_button, action_row,
     external_link_button, select_menu, text_field, toggle_switch,
 };
 use crate::ui::icons::{IconName, icon};
@@ -25,11 +24,12 @@ use crate::ui::surface::{
     FinishKind, apply_finish, card, detail_row, focus_ring, grouped_inset_surface, hint_text,
     section_header, separator, soft_icon_badge,
 };
-use crate::ui::tokens::{Palette, StatusTone, font_sm, font_xs, pointer, spacing};
+use crate::ui::tokens::{
+    Palette, StatusTone, font_note, font_sm, font_xl, pointer, radius_card, spacing,
+};
 
 struct ToolRowSpec {
     page: Page,
-    copy_key: &'static str,
     icon: IconName,
     badge_bg: AdaptiveColor,
     badge_fg: AdaptiveColor,
@@ -57,6 +57,7 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
     button()
         .test_id(&format!("tool-{}", spec.page.as_str()))
         .accessibility_label(title.clone())
+        .accessibility_hint(spec.summary.clone())
         .w_full()
         .min_w_0()
         .min_h(px(min_h))
@@ -65,7 +66,7 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(spacing::MD))
         .bg(AdaptiveColor::TRANSPARENT)
         .hover(|s| s.bg(Palette::hover()))
         .active(|s| s.bg(Palette::SOFT))
@@ -77,13 +78,13 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
                 .min_w_0()
                 .flex_row()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(spacing::MD))
                 .child(soft_icon_badge(spec.icon, spec.badge_bg, spec.badge_fg))
                 .child(
                     text(title)
                         .flex_1()
                         .min_w_0()
-                        .number_of_lines(1)
+                        .number_of_lines(2)
                         .text_size(px(font_sm()))
                         .line_height(px(20.0))
                         .font_weight(FontWeight::MEDIUM)
@@ -94,7 +95,7 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
             view()
                 .flex_shrink(1.0)
                 .min_w_0()
-                .max_w(percentage(46.0))
+                .max_w(percentage(0.46))
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
@@ -102,9 +103,9 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
                     text(spec.summary)
                         .flex_shrink(1.0)
                         .min_w_0()
-                        .number_of_lines(1)
-                        .text_size(px(12.5))
-                        .line_height(px(17.0))
+                        .number_of_lines(2)
+                        .text_size(px(font_note()))
+                        .line_height(px(18.0))
                         .tabular_nums()
                         .text_color(Palette::MUTED),
                 )
@@ -120,23 +121,37 @@ fn settings_nav_row(spec: ToolRowSpec, title: String, on_press: impl Fn() + 'sta
 pub fn tools_page() -> AnyElement {
     let ui = use_app();
     let layout = use_layout();
+    // Network telemetry must not rebuild the settings navigation tree.
+    let network = computed({
+        let c = ui.client.clone();
+        move || {
+            c.with_config(|cfg| {
+                cfg.filter(|c| c.active_profile.is_some())
+                    .map(|c| (c.vpn_options.engine.clone(), c.vpn_options.mtu))
+            })
+        }
+    });
+    let app_version = computed({
+        let c = ui.client.clone();
+        move || c.with_summary(|s| s.map(|x| x.app_version.trim().to_owned()))
+    });
     scroll()
+        .test_id("settings-hub")
         .flex_1()
         .child(dynamic(move || {
-            let l = layout.get();
             let u = ui.clone();
             let zh = u.chinese.get();
 
-            let network_summary = match u.client.config() {
-                Some(cfg) if cfg.active_profile.is_some() => {
-                    let eng = engine_short_label(&cfg.vpn_options.engine, zh);
-                    if cfg.vpn_options.mtu > 0 {
-                        format!("{eng} · MTU {}", cfg.vpn_options.mtu)
+            let network_summary = match network.get() {
+                Some((engine, mtu)) => {
+                    let eng = engine_short_label(&engine, zh);
+                    if mtu > 0 {
+                        format!("{eng} · MTU {mtu}")
                     } else {
                         eng
                     }
                 }
-                _ => u.tr("VPN、DNS 与端口", "VPN, DNS & ports"),
+                None => u.tr("VPN、DNS 与端口", "VPN, DNS & ports"),
             };
 
             let appearance_summary = {
@@ -163,11 +178,8 @@ pub fn tools_page() -> AnyElement {
                 u.tr("运行日志与归档", "Runtime & archives")
             };
 
-            let about_summary = u
-                .client
-                .domains()
-                .summary()
-                .map(|s| s.app_version.trim().to_owned())
+            let about_summary = app_version
+                .get()
                 .filter(|v| !v.is_empty())
                 .map(|v| {
                     if v.starts_with('v') || v.starts_with('V') {
@@ -185,7 +197,6 @@ pub fn tools_page() -> AnyElement {
                     vec![
                         ToolRowSpec {
                             page: Page::Settings,
-                            copy_key: "nav-settings",
                             icon: IconName::SlidersHorizontal,
                             badge_bg: Palette::accent_fill(),
                             badge_fg: Palette::ACCENT,
@@ -193,7 +204,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::Appearance,
-                            copy_key: "page-tr-001",
                             icon: IconName::Palette,
                             badge_bg: Palette::violet_fill(),
                             badge_fg: Palette::VIOLET,
@@ -207,7 +217,6 @@ pub fn tools_page() -> AnyElement {
                     vec![
                         ToolRowSpec {
                             page: Page::Connections,
-                            copy_key: "nav-connections",
                             icon: IconName::ListFilter,
                             badge_bg: Palette::info_fill(),
                             badge_fg: Palette::INFO,
@@ -215,7 +224,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::Resources,
-                            copy_key: "nav-resources",
                             icon: IconName::Layers,
                             badge_bg: Palette::success_fill(),
                             badge_fg: Palette::SUCCESS,
@@ -223,7 +231,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::Logs,
-                            copy_key: "nav-logs",
                             icon: IconName::FileText,
                             badge_bg: Palette::warning_fill(),
                             badge_fg: Palette::WARNING,
@@ -237,7 +244,6 @@ pub fn tools_page() -> AnyElement {
                     vec![
                         ToolRowSpec {
                             page: Page::Diagnostics,
-                            copy_key: "diagnostics-title",
                             icon: IconName::ShieldCheck,
                             badge_bg: Palette::success_fill(),
                             badge_fg: Palette::SUCCESS,
@@ -245,7 +251,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::Backups,
-                            copy_key: "backup-title",
                             icon: IconName::Download,
                             badge_bg: Palette::info_fill(),
                             badge_fg: Palette::INFO,
@@ -253,7 +258,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::Converter,
-                            copy_key: "page-tr-002",
                             icon: IconName::RefreshCw,
                             badge_bg: Palette::violet_fill(),
                             badge_fg: Palette::VIOLET,
@@ -261,7 +265,6 @@ pub fn tools_page() -> AnyElement {
                         },
                         ToolRowSpec {
                             page: Page::About,
-                            copy_key: "nav-about",
                             icon: IconName::Info,
                             badge_bg: Palette::INSET,
                             badge_fg: Palette::MUTED,
@@ -274,15 +277,15 @@ pub fn tools_page() -> AnyElement {
             let divider_inset = if pointer() { 54.0 } else { 58.0 };
             let mut body = view()
                 .w_full()
-                .px(px(l.inset))
-                .pt(px(l.inset))
+                .px(move || px(layout.get().inset))
+                .pt(move || px(layout.get().inset))
                 .pb(px(spacing::XXL))
                 .gap(px(spacing::SECTION));
             for (szh, sen, rows) in sections {
                 let list_rows: Vec<AnyElement> = rows
                     .into_iter()
                     .map(|spec| {
-                        let (row_zh, row_en) = copy_pair(spec.copy_key).unwrap_or(("", ""));
+                        let (row_zh, row_en) = spec.page.title_pair();
                         let title = u.tr(row_zh, row_en);
                         let u_nav = u.clone();
                         let target_page = spec.page;
@@ -366,11 +369,9 @@ pub fn diagnostics_page() -> AnyElement {
 
     let prefilled = {
         let mut map = ui.view_state.borrow_mut();
-        let val = map
-            .remove("diagnostics.prefillUrl")
+        map.remove("diagnostics.prefillUrl")
             .and_then(|any| any.downcast::<String>().ok())
-            .map(|r| (*r).clone());
-        val
+            .map(|r| (*r).clone())
     };
     let changed = Rc::new(Cell::new(
         prefilled.as_deref().is_some_and(|s| !s.is_empty()),
@@ -579,6 +580,28 @@ pub fn diagnostics_page() -> AnyElement {
         })
     };
 
+    let groups = computed({
+        let c = ui.client.clone();
+        move || {
+            c.with_summary(|s| {
+                s.map(|x| {
+                    x.groups
+                        .iter()
+                        .map(|g| {
+                            (
+                                g.name.clone(),
+                                is_manual_selector(g),
+                                g.effective_selected_node
+                                    .clone()
+                                    .or_else(|| g.selected.clone()),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+            })
+        }
+    });
     let diag_struct_memo = computed({
         let zh_sig = ui.chinese;
         move || {
@@ -586,7 +609,7 @@ pub fn diagnostics_page() -> AnyElement {
             (l.inset, l.gap, l.overview, zh_sig.get())
         }
     });
-    let url_ok_memo = computed(move || valid_https_url(&url.get()));
+    let url_ok_memo = computed(move || url.with(|raw| valid_https_url(raw)));
     let diag_busy_memo = computed({
         let c = ui.client.clone();
         move || {
@@ -600,7 +623,7 @@ pub fn diagnostics_page() -> AnyElement {
         }
     });
 
-    scroll()
+    scroll().test_id("diagnostics-scroll").mb(crate::ui::controls::keyboard_inset)
         .flex_1()
         .child(dynamic(move || {
             let (inset, gap, overview, _zh) = diag_struct_memo.get();
@@ -614,16 +637,12 @@ pub fn diagnostics_page() -> AnyElement {
                         let sw_d = sw_rec.clone();
                         dynamic(move || {
                             let u = u_d.clone();
-                            let summary = u.client.domains().summary().unwrap_or_default();
                             let busy = diag_busy_memo.get();
                             let w_now = watch.get();
                             let g_now = group.get();
                             let pr_now = probe_route.get();
                             let url_ok = url_ok_memo.get();
-                            let selector = summary
-                                .groups
-                                .iter()
-                                .any(|g| g.name == g_now && is_manual_selector(g));
+                            let selector = groups.with(|all| all.iter().any(|(name, manual, _)| name == &g_now && *manual));
 
                             let mut items = vec![toggle_switch(
                                 None,
@@ -633,8 +652,7 @@ pub fn diagnostics_page() -> AnyElement {
                                 busy
                                     || (!w_now.enabled
                                         && (pr_now != "group" || !selector || !url_ok)),
-                                false,
-                                false,
+                                ChoiceRow::Plain,
                                 {
                                     let sw = sw_d.clone();
                                     move |next| sw(next)
@@ -919,7 +937,6 @@ pub fn diagnostics_page() -> AnyElement {
                     let ch_pr = changed.clone();
                     dynamic(move || {
                         let u = u_pr.clone();
-                        let summary = u.client.domains().summary().unwrap_or_default();
                         let busy = diag_busy_memo.get();
                         let pr_now = probe_route.get();
                         let g_now = group.get();
@@ -941,11 +958,7 @@ pub fn diagnostics_page() -> AnyElement {
                             move |next| probe_route.set(next),
                         ));
                         if pr_now == "group" {
-                            let g_opts: Vec<ChoiceOption> = summary
-                                .groups
-                                .iter()
-                                .map(|g| ChoiceOption::simple(g.name.clone(), g.name.clone()))
-                                .collect();
+                            let g_opts = groups.with(|all| all.iter().map(|(name, _, _)| ChoiceOption::simple(name.clone(), name.clone())).collect());
                             let ch_g = ch_pr.clone();
                             sec = sec.child(select_menu(
                                 None,
@@ -958,15 +971,7 @@ pub fn diagnostics_page() -> AnyElement {
                                     group.set(val);
                                 },
                             ));
-                            let sel_node = summary
-                                .groups
-                                .iter()
-                                .find(|g| g.name == g_now)
-                                .and_then(|g| {
-                                    g.effective_selected_node
-                                        .clone()
-                                        .or_else(|| g.selected.clone())
-                                })
+                            let sel_node = groups.with(|all| all.iter().find(|(name, _, _)| name == &g_now).and_then(|(_,_,node)| node.clone()))
                                 .unwrap_or_else(|| u.tr("未知", "Unknown"));
                             let cur_sel_val = if g_now.is_empty() {
                                 u.tr("请选择策略组", "Select a proxy group")
@@ -1047,13 +1052,13 @@ pub fn diagnostics_page() -> AnyElement {
                     {
                         let u_h = u.clone();
                         move || {
-                            hint_text(
+                            view().test_id("probe-url-error").child(hint_text(
                                 u_h.tr(
                                     "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
                                     "Enter an HTTPS URL without credentials, query or fragment.",
                                 ),
                                 true,
-                            )
+                            ))
                         }
                     },
                 )
@@ -1185,18 +1190,18 @@ pub fn advanced_diagnostics_page() -> AnyElement {
     let ui = use_app();
     let layout = use_layout();
     let alive = use_lifetime();
-    let init_g = ui
-        .client
-        .domains()
-        .summary()
-        .and_then(|s| s.groups.into_iter().next())
-        .map(|g| g.name)
-        .unwrap_or_default();
-    let group = signal(init_g);
+    let group_names = computed({
+        let c = ui.client.clone();
+        move || {
+            c.with_summary(|s| {
+                s.map(|x| x.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+        }
+    });
+    let group = signal(group_names.with_untracked(|all| all.first().cloned().unwrap_or_default()));
     let domains = signal(String::new());
     let report = signal(String::new());
-    let report_ro = signal(String::new());
-    effect(move || report_ro.set(report.get()));
 
     let u_busy = ui.clone();
     use_draft_guard(
@@ -1212,6 +1217,8 @@ pub fn advanced_diagnostics_page() -> AnyElement {
     let domains_empty_memo = computed(move || domains.with(|d| d.trim().is_empty()));
 
     scroll()
+        .test_id("advanced-diagnostics-scroll")
+        .mb(crate::ui::controls::keyboard_inset)
         .flex_1()
         .child(dynamic(move || {
             let (inset, _zh) = adv_struct_memo.get();
@@ -1222,16 +1229,11 @@ pub fn advanced_diagnostics_page() -> AnyElement {
                     dynamic(move || {
                         let u = u_gs.clone();
                         let busy = u.client.pending() > 0;
-                        let groups = u
-                            .client
-                            .domains()
-                            .summary()
-                            .map(|s| s.groups)
-                            .unwrap_or_default();
-                        let opts: Vec<ChoiceOption> = groups
-                            .into_iter()
-                            .map(|g| ChoiceOption::simple(g.name.clone(), g.name))
-                            .collect();
+                        let opts = group_names.with(|all| {
+                            all.iter()
+                                .map(|name| ChoiceOption::simple(name.clone(), name.clone()))
+                                .collect()
+                        });
                         select_menu(
                             None,
                             u.tr("策略组", "Proxy group"),
@@ -1333,10 +1335,8 @@ pub fn advanced_diagnostics_page() -> AnyElement {
 
                         let rep_now = report.get();
                         if !rep_now.is_empty() {
-                            let mut rep_fp = FieldProps::with_signal(
-                                u.tr("报告预览", "Report preview"),
-                                report_ro,
-                            );
+                            let mut rep_fp =
+                                FieldProps::with_signal(u.tr("报告预览", "Report preview"), report);
                             rep_fp.multiline = true;
                             rep_fp.disabled = true;
                             rep_fp.on_change = Rc::new(|_| {});
@@ -1427,13 +1427,6 @@ pub fn advanced_diagnostics_page() -> AnyElement {
         .into_element()
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportedFile {
-    name: String,
-    content: String,
-}
-
 pub fn backups_page() -> AnyElement {
     let ui = use_app();
     let layout = use_layout();
@@ -1465,10 +1458,10 @@ pub fn backups_page() -> AnyElement {
             (l.inset, l.gap, is_desktop() && l.overview, zh_sig.get())
         }
     });
-    let url_ok_memo = computed(move || valid_https_url(&url.get()));
+    let url_ok_memo = computed(move || url.with(|raw| valid_https_url(raw)));
     let url_invalid_memo = computed(move || !url.with(String::is_empty) && !url_ok_memo.get());
 
-    scroll()
+    scroll().test_id("backups-scroll").mb(crate::ui::controls::keyboard_inset)
         .flex_1()
         .child(dynamic(move || {
             let (inset, gap, two_cols, _zh) = backups_struct_memo.get();
@@ -1483,7 +1476,7 @@ pub fn backups_page() -> AnyElement {
                         let u_exp = u.clone();
                         let al_exp = al_loc.clone();
                         let export_btn = action_button(ActionProps {
-                            id: None,
+                            id: Some("backup-export".to_owned()),
                             label: u.tr("导出备份文件…", "Export backup file…"),
                             icon: Some(IconName::Download),
                             kind: ActionKind::Secondary,
@@ -1516,7 +1509,7 @@ pub fn backups_page() -> AnyElement {
                         let u_rest = u.clone();
                         let al_rest = al_loc.clone();
                         let restore_btn = action_button(ActionProps {
-                            id: None,
+                            id: Some("backup-restore".to_owned()),
                             label: u.tr("选择备份文件…", "Choose a backup file…"),
                             icon: Some(IconName::FileUp),
                             kind: ActionKind::Secondary,
@@ -1579,7 +1572,7 @@ pub fn backups_page() -> AnyElement {
 
                         card(
                             Some(u.t("本地备份", "Local backup")),
-                            None,
+                            Some(u.t("将配置保存到文件或从文件恢复", "Save or restore profiles using a file")),
                             None,
                             false,
                             vec![
@@ -1611,12 +1604,15 @@ pub fn backups_page() -> AnyElement {
                     FieldProps::with_signal(u.tr("备份文件地址", "Backup file URL"), url);
                 url_fp.keyboard_type = KeyboardType::Url;
                 url_fp.placeholder = Some("https://example.com/Paws-backup.json".to_owned());
-                let user_fp = FieldProps::with_signal(u.tr("用户名", "Username"), username);
+                url_fp.id = Some("webdav-url".to_owned());
+                let mut user_fp = FieldProps::with_signal(u.tr("用户名", "Username"), username);
+                user_fp.id = Some("webdav-username".to_owned());
                 let mut pass_fp = FieldProps::with_signal(
                     u.tr("密码或应用专用密码", "Password or app password"),
                     password,
                 );
                 pass_fp.password = true;
+                pass_fp.id = Some("webdav-password".to_owned());
 
                 let webdav_run = {
                     let u_w = u.clone();
@@ -1633,7 +1629,7 @@ pub fn backups_page() -> AnyElement {
                                 .run_raw(
                                     cmd,
                                     payload,
-                                    Some(u_r.tr("操作已完成", "Operation completed")),
+                                    Some(if cmd == "backups.webdavUpload" { u_r.tr("备份已上传", "Backup uploaded") } else { u_r.tr("已恢复配置副本", "Profile copies restored") }),
                                 )
                                 .await;
                         });
@@ -1645,13 +1641,13 @@ pub fn backups_page() -> AnyElement {
                     {
                         let u_h = u.clone();
                         move || {
-                            hint_text(
+                            view().test_id("webdav-url-error").child(hint_text(
                                 u_h.tr(
                                     "请输入不含凭据、查询参数或片段的 HTTPS 地址。",
                                     "Enter an HTTPS URL without credentials, query or fragment.",
                                 ),
                                 true,
-                            )
+                            ))
                         }
                     },
                 )
@@ -1669,7 +1665,7 @@ pub fn backups_page() -> AnyElement {
                         let u_dl = u.clone();
                         action_row(vec![
                             action_button(ActionProps {
-                                id: None,
+                                id: Some("webdav-upload".to_owned()),
                                 label: u.tr("上传备份", "Upload backup"),
                                 kind: ActionKind::Primary,
                                 loading: u.client.is_pending("backups.webdavUpload"),
@@ -1678,7 +1674,7 @@ pub fn backups_page() -> AnyElement {
                                 ..Default::default()
                             }),
                             action_button(ActionProps {
-                                id: None,
+                                id: Some("webdav-restore".to_owned()),
                                 label: u.tr("下载并恢复…", "Download and restore…"),
                                 kind: ActionKind::Secondary,
                                 loading: u.client.is_pending("backups.webdavRestore"),
@@ -1714,9 +1710,8 @@ pub fn backups_page() -> AnyElement {
                 };
 
                 let dav_items = vec![
-                    text_field(url_fp),
+                    view().gap(px(spacing::XS)).child(text_field(url_fp)).child(url_err_el).into_element(),
                     text_field(user_fp),
-                    url_err_el,
                     text_field(pass_fp),
                     dav_actions,
                 ];
@@ -1782,7 +1777,7 @@ pub fn about_page() -> AnyElement {
                         text(name.to_owned())
                             .test_id(&format!("about-name-{index}"))
                             .min_w_0()
-                            .text_size(px(if is_desktop() { 14.0 } else { 15.0 }))
+                            .text_size(px(font_sm()))
                             .line_height(px(20.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Palette::TEXT),
@@ -1798,7 +1793,7 @@ pub fn about_page() -> AnyElement {
                             .test_id(&format!("about-version-{index}"))
                             .selectable(true)
                             .min_w_0()
-                            .max_w(percentage(100.0))
+                            .max_w(percentage(1.0))
                             .text_size(px(13.0))
                             .line_height(px(20.0))
                             .text_color(Palette::MUTED),
@@ -1829,7 +1824,7 @@ pub fn about_page() -> AnyElement {
                 .w(px(56.0))
                 .h(px(56.0))
                 .border_1()
-                .rounded(px(16.0))
+                .rounded(px(radius_card()))
                 .border_curve(BorderCurve::Continuous)
                 .items_center()
                 .justify_center()
@@ -1840,11 +1835,10 @@ pub fn about_page() -> AnyElement {
                 .items_center()
                 .gap(px(spacing::SM))
                 .pt(px(spacing::SM))
-                .pb(px(spacing::LG))
                 .child(badge_tile)
                 .child(
                     text("Paws")
-                        .text_size(px(20.0))
+                        .text_size(px(font_xl()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Palette::TEXT),
                 )
@@ -1857,13 +1851,14 @@ pub fn about_page() -> AnyElement {
                 ));
 
             let u_cp = u.clone();
+            let version = about.ui_runtime_version
+                .strip_prefix(&about.ui_runtime)
+                .and_then(|suffix| suffix.strip_prefix('-'))
+                .unwrap_or(&about.ui_runtime_version);
+            let runtime = format!("{} {version}", about.ui_runtime);
             let copy_str = format!(
-                "Paws {}\nCore {}\nUI {} {}\nRust {}",
-                about.app_version,
-                about.core_version,
-                about.ui_runtime,
-                about.ui_runtime_version,
-                about.rust_version
+                "Paws {}\nCore {}\nUI {runtime}\nRust {}",
+                about.app_version, about.core_version, about.rust_version
             );
             let version_card = view().test_id("about-version-section").child(card(
                 Some(u.t("版本", "Version")),
@@ -1875,12 +1870,13 @@ pub fn about_page() -> AnyElement {
                         None,
                         u.tr("应用版本", "App version"),
                         about.app_version.clone(),
-                        None,
-                        false,
-                        true,
+                        None, false, false,
                     ),
+                    detail_row(Some("about-core-version"), u.tr("核心版本", "Core version"), about.core_version.clone(), None, false, false),
+                    detail_row(Some("about-ui-version"), u.tr("界面运行时", "UI runtime"), runtime, None, false, false),
+                    detail_row(Some("about-rust-version"), "Rust", about.rust_version.clone(), None, false, false),
                     action_row(vec![action_button(ActionProps {
-                        id: None,
+                        id: Some("about-copy-version".to_owned()),
                         label: u.tr("复制版本信息", "Copy version info"),
                         icon: Some(IconName::Copy),
                         kind: ActionKind::Secondary,
@@ -1930,7 +1926,7 @@ pub fn about_page() -> AnyElement {
                         .gap(px(spacing::SM))
                         .child(
                             text("FlClash")
-                                .text_size(px(if is_desktop() { 14.0 } else { 15.0 }))
+                                .text_size(px(font_sm()))
                                 .line_height(px(20.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Palette::TEXT),
@@ -1987,9 +1983,9 @@ pub fn about_page() -> AnyElement {
                 .gap(px(spacing::SECTION))
                 .child(hero)
                 .child(version_card)
+                .child(privacy_card)
                 .child(engines_card)
                 .child(ack_card)
-                .child(privacy_card)
         }))
         .into_element()
 }
@@ -1999,6 +1995,7 @@ pub fn privacy_page() -> AnyElement {
     let layout = use_layout();
 
     scroll()
+        .test_id("privacy-scroll")
         .flex_1()
         .child(dynamic(move || {
             let l = layout.get();
@@ -2006,27 +2003,14 @@ pub fn privacy_page() -> AnyElement {
             let about = u
                 .client
                 .with_about(|a| a.map(|d| d.about.clone()).unwrap_or_default());
-            let _ = font_xs;
-
-            let summary_rows: Vec<AnyElement> = about
-                .privacy_summary
-                .into_iter()
-                .map(|line| {
-                    view()
-                        .flex_row()
-                        .items_start()
-                        .gap(px(spacing::SM))
-                        .child(
-                            text(line)
-                                .selectable(true)
-                                .flex_1()
-                                .text_size(px(14.0))
-                                .line_height(px(24.0))
-                                .text_color(Palette::TEXT),
-                        )
-                        .into_element()
-                })
-                .collect();
+            let summary = text(about.privacy_summary.join("\n\n"))
+                .test_id("privacy-summary")
+                .selectable(true)
+                .w_full()
+                .text_size(px(font_sm()))
+                .line_height(px(24.0))
+                .text_color(Palette::TEXT)
+                .into_element();
 
             let svc_rows: Vec<AnyElement> = about
                 .exit_ip_services
@@ -2045,7 +2029,7 @@ pub fn privacy_page() -> AnyElement {
                     None,
                     None,
                     false,
-                    summary_rows,
+                    vec![summary],
                 ))
                 .child(card(
                     Some(u.t("出口 IP 服务", "Exit IP services")),

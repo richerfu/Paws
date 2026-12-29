@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::{button, nav_page, nav_stack, tab, tabs, title_bar};
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -11,7 +12,7 @@ use crate::client::CoreClient;
 use crate::desktop_nav::{
     desktop_group_title, desktop_navigation, desktop_root_pages, desktop_shortcuts,
 };
-use crate::layout::workspace_layout;
+use crate::layout::{WorkspaceLayout, workspace_layout};
 use crate::model::{DomainName, ThemeMode, VpnLifecycle};
 use crate::page_data::page_domains;
 use crate::pages;
@@ -21,8 +22,8 @@ use crate::ui::context::{
     chinese_memo, confirm_action, page_measure, parent_page, provide_app_context, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, IconBtnProps, ObjectCommand, TabOption, action_button, action_row,
-    icon_button, object_menu, segmented_tabs,
+    ActionKind, ActionProps, IconBtnProps, ObjectCommand, SegmentWidth, TabOption, action_button,
+    action_row, icon_button, object_menu, segmented_tabs,
 };
 use crate::ui::icons::{IconName, icon, icon_with_stroke};
 use crate::ui::notifications::{
@@ -103,6 +104,19 @@ impl Workspaces {
         self.active.set(key.to_owned());
     }
 
+    fn select_tab(&self, page: Page) {
+        let key = page.as_str();
+        if self.active.get() == key && self.depth() > 1 {
+            // A task opened in a narrow window may be covering this tab when
+            // the sidebar appears. Pressing its root must still get there.
+            self.current_stack()
+                .routes
+                .update(|routes| routes.truncate(1));
+        } else {
+            self.switch(key, || Route::new(page));
+        }
+    }
+
     fn push(&self, route: Route) {
         let stack = self.current_stack();
         stack.routes.update(|list| list.push(route));
@@ -140,6 +154,16 @@ pub fn PawsApp(_props: PawsAppProps, _cx: Scope<NoEvent>) -> impl IntoElement {
     register_yaml_language();
     let client = CoreClient::new();
     paws_app_with_client(client)
+}
+
+fn window_layout(expanded: Option<bool>, page_max: f32) -> WorkspaceLayout {
+    let sa = safe_area();
+    let mut width = (window().width.0 - sa.left.0 - sa.right.0).max(0.0);
+    // Landscape phones keep their tab bar and the same single-column page cap.
+    if !is_desktop() && idiom() == nsh_core::platform::Idiom::Phone {
+        width = width.min(page_measure(Page::Dashboard, false));
+    }
+    workspace_layout(width, is_desktop(), expanded, font_scale(), page_max)
 }
 
 pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
@@ -196,17 +220,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
 
     let workspaces = Rc::new(Workspaces::new("dashboard", Route::new(Page::Dashboard)));
     let sidebar_expanded: Signal<Option<bool>> = signal(None);
-    let layout = computed(move || {
-        let sa = safe_area();
-        let w = (window().width.0 - sa.left.0 - sa.right.0).max(0.0);
-        workspace_layout(
-            w,
-            is_desktop(),
-            sidebar_expanded.get(),
-            font_scale(),
-            f32::INFINITY,
-        )
-    });
+    let layout = computed(move || window_layout(sidebar_expanded.get(), f32::INFINITY));
 
     let overlays = signal(0usize);
     let alive = use_lifetime();
@@ -292,22 +306,14 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
     let switch_workspace_fn: Rc<dyn Fn(Page)> = {
         let ws = workspaces.clone();
         let req = run_navigation.clone();
-        let c_ws = client.clone();
         Rc::new(move |next: Page| {
             let cur = ws.route();
             if cur.name == next && cur.query.is_empty() {
                 return;
             }
             let ws_go = ws.clone();
-            let c_go = c_ws.clone();
             req(Rc::new(move || {
-                let target_page = if next == Page::Settings {
-                    Page::Settings
-                } else {
-                    next
-                };
-                ws_go.switch(target_page.as_str(), || Route::new(target_page));
-                let _ = c_go;
+                ws_go.select_tab(next);
             }));
         })
     };
@@ -321,7 +327,8 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
             }
             let ws_go = ws.clone();
             req(Rc::new(move || {
-                ws_go.switch(Page::Settings.as_str(), || Route::new(section));
+                // A narrow Pad can reach Settings from the hub, then widen.
+                // Keep that stack so Back still returns to the original hub.
                 ws_go.replace(Route::new(section));
             }));
         })
@@ -480,6 +487,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
         import_consumed,
         resource_intent,
         resource_consumed,
+        log_history: signal(false),
         log_recording,
         log_recording_intent,
         layout,
@@ -536,8 +544,10 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
             on_key(shortcut, move |_| sw(target));
         }
         on_key("mod+b", move |_| {
-            let cur = layout.get().expanded;
-            sidebar_expanded.set(Some(!cur));
+            let l = layout.get();
+            if l.can_expand {
+                sidebar_expanded.set(Some(!l.expanded));
+            }
         });
         let ui_r = ui_ctx.clone();
         on_key("mod+r", move |_| {
@@ -561,48 +571,31 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
         move || {
             let c1 = c_nav.clone();
             let c2 = c_nav.clone();
-            let c3 = c_nav.clone();
             let ch = chinese;
             let sw = sw_nav.clone();
             desktop_navigation(
                 move || current_route.get().name,
-                move || layout.get().expanded,
+                layout,
                 move || ch.get(),
                 move || c1.with_summary(|s| s.map(|x| x.app_version.clone()).unwrap_or_default()),
                 move || {
                     c2.with_status(|st| {
                         let Some(st) = st else {
-                            return String::new();
+                            return ("", false);
                         };
-                        let conn = st.vpn_running
+                        let connected = st.vpn_running
                             && st.network_protected
                             && VpnLifecycle::from_status(&st.vpn_lifecycle)
                                 == VpnLifecycle::Connected;
-                        if ch.get() {
-                            if conn {
-                                "已连接".to_owned()
-                            } else if st.vpn_running {
-                                "处理中".to_owned()
-                            } else {
-                                "未连接".to_owned()
-                            }
-                        } else if conn {
-                            "Connected".to_owned()
-                        } else if st.vpn_running {
-                            "Updating".to_owned()
-                        } else {
-                            "Disconnected".to_owned()
-                        }
-                    })
-                },
-                move || {
-                    c3.with_status(|st| {
-                        st.is_some_and(|st| {
-                            st.vpn_running
-                                && st.network_protected
-                                && VpnLifecycle::from_status(&st.vpn_lifecycle)
-                                    == VpnLifecycle::Connected
-                        })
+                        let label = match (ch.get(), connected, st.vpn_running) {
+                            (true, true, _) => "已连接",
+                            (true, _, true) => "处理中",
+                            (true, _, _) => "未连接",
+                            (false, true, _) => "Connected",
+                            (false, _, true) => "Updating",
+                            (false, _, _) => "Disconnected",
+                        };
+                        (label, connected)
                     })
                 },
                 sw,
@@ -646,6 +639,19 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
             let wide = l.sidebar;
             let p = current_route.get().name;
             let depth = ws_h.depth();
+            // The system buttons share the desktop title bar with our commands.
+            let controls = if is_desktop() {
+                let area = nsh_core::element::desktop::current_window().title_bar();
+                (area.left.0 - l.sidebar_width).max(0.0) + area.right.0
+            } else {
+                0.0
+            };
+            let available = (l.usable - controls) / font_scale().max(1.0);
+            let compact = if is_desktop() {
+                available < 540.0
+            } else {
+                available < if u.chinese.get() { 320.0 } else { 420.0 }
+            };
             let can_back = depth > 1 || (!wide && parent_page(p).is_some());
             let back_title = if depth > 1 {
                 ws_h.previous_route()
@@ -674,7 +680,9 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 let mut back_btn = button()
                     .test_id("nav-back")
                     .accessibility_label(u.tr("返回", "Back"))
-                    .min_h(px(36.0))
+                    .min_h(px(if is_desktop() { 32.0 } else { 44.0 }))
+                    .min_w(px(if is_desktop() { 28.0 } else { 44.0 }))
+                    .max_w(px(l.usable * 0.32))
                     .flex_row()
                     .items_center()
                     .gap(px(4.0))
@@ -684,9 +692,11 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                     .hover(|s| s.bg(Palette::hover()))
                     .on_press(move || u_b.back())
                     .child(icon(IconName::ArrowLeft, 18.0, Palette::ACCENT));
-                if !is_desktop() && !back_title.is_empty() {
+                if !is_desktop() && available >= 280.0 && !back_title.is_empty() {
                     back_btn = back_btn.child(
                         text(back_title)
+                            .min_w_0()
+                            .flex_shrink(1.0)
                             .number_of_lines(1)
                             .text_size(px(14.0))
                             .font_weight(FontWeight::MEDIUM)
@@ -696,7 +706,10 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 left_items.push(back_btn.into_element());
             }
 
-            if wide && let Some((gzh, en_group)) = desktop_group_title(p) {
+            if wide
+                && !compact
+                && let Some((gzh, en_group)) = desktop_group_title(p)
+            {
                 left_items.push(
                     view()
                         .flex_row()
@@ -729,13 +742,17 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
 
             let u_tr = u.clone();
             let res_seq_tr = res_seq.clone();
+            // Keep the menu on the route owner while its commands refresh.
+            let menu_open = signal(false);
             let trailing_el = dynamic(move || {
                 let trailing = build_header_trailing(
                     &u_tr,
                     p,
                     wide,
+                    compact,
                     proxy_delay_loading,
                     &res_seq_tr,
+                    menu_open,
                     header_has_retry,
                     has_connections,
                     has_requests,
@@ -762,6 +779,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                 .children(left_items)
                 .child(
                     text(title_text)
+                        .test_id("nav-title")
                         .role(AccessibilityRole::Header)
                         .flex_1()
                         .min_w_0()
@@ -914,14 +932,15 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                         let ui_dyn = ui_bar.clone();
                         let sw_dyn = sw_s.clone();
                         dynamic(move || {
-                            let l_inset = layout.get().inset;
+                            let l = layout.get();
+                            let short = l.usable < 448.0 * font_scale().max(1.0);
                             let sw_tabs = sw_dyn.clone();
                             view()
                                 .test_id("settings-section-bar")
                                 .w_full()
                                 .max_w(px(page_measure(Page::Settings, true)))
                                 .self_center()
-                                .px(px(l_inset))
+                                .px(px(l.inset))
                                 .pt(px(spacing::MD))
                                 .pb(px(spacing::XS))
                                 .child(segmented_tabs(
@@ -929,7 +948,10 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                         TabOption::simple("settings", ui_dyn.tr("网络", "Network")),
                                         TabOption::simple(
                                             "appearance",
-                                            ui_dyn.tr("外观", "Appearance"),
+                                            ui_dyn.tr(
+                                                "外观",
+                                                if short { "Theme" } else { "Appearance" },
+                                            ),
                                         ),
                                         TabOption::simple("backups", ui_dyn.tr("备份", "Backups")),
                                         TabOption::simple("about", ui_dyn.tr("关于", "About")),
@@ -946,8 +968,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                     },
                                     Some("settings-section"),
                                     false,
-                                    Some(is_desktop()),
-                                    false,
+                                    SegmentWidth::Full,
                                     false,
                                 ))
                         })
@@ -985,15 +1006,9 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                             let ui_page = ui_w.clone();
 
                             let page_layout = computed(move || {
-                                let sa = safe_area();
-                                let w_now = (window().width.0 - sa.left.0 - sa.right.0).max(0.0);
-                                let wide_now = layout.get().sidebar;
-                                workspace_layout(
-                                    w_now,
-                                    is_desktop(),
+                                window_layout(
                                     sidebar_expanded.get(),
-                                    font_scale(),
-                                    page_measure(r_name, wide_now),
+                                    page_measure(r_name, layout.get().sidebar),
                                 )
                             });
                             provide_context(ScopedLayout(page_layout));
@@ -1101,6 +1116,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                 .test_id(&format!("nav-{}", p.as_str()))
                                 .selected(selected)
                                 .accessibility_label(ui_dyn.tr(zh, en))
+                                .min_w_0()
                                 .focus_visible(focus_ring)
                                 .flex_1()
                                 .items_center()
@@ -1113,6 +1129,11 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                         .w(px(34.0))
                                         .h(px(26.0))
                                         .rounded(px(11.0))
+                                        .bg(if selected {
+                                            Palette::accent_fill()
+                                        } else {
+                                            AdaptiveColor::TRANSPARENT
+                                        })
                                         .border_curve(BorderCurve::Continuous)
                                         .items_center()
                                         .justify_center()
@@ -1129,6 +1150,8 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                 )
                                 .child(
                                     text(ui_dyn.tr(zh, en))
+                                        .number_of_lines(1)
+                                        .max_w(percentage(1.0))
                                         .text_size(px(11.0))
                                         .line_height(px(14.0))
                                         .font_weight(if selected {
@@ -1206,18 +1229,34 @@ fn build_header_trailing(
     u: &AppContext,
     p: Page,
     wide: bool,
+    compact: bool,
     proxy_delay_loading: Signal<bool>,
     res_seq: &Rc<Cell<u64>>,
+    menu_open: Signal<bool>,
     header_has_retry: Memo<bool>,
     has_connections: Memo<bool>,
     has_requests: Memo<bool>,
     has_logs: Memo<bool>,
 ) -> Vec<AnyElement> {
     let mut items = Vec::new();
+    let command = |props: ActionProps| {
+        if compact && let Some(icon) = props.icon {
+            return icon_button(IconBtnProps {
+                id: props.id,
+                icon,
+                label: props.label,
+                large: false,
+                loading: props.loading,
+                disabled: props.disabled,
+                on_press: props.on_press,
+            });
+        }
+        action_button(props)
+    };
     let doms = page_domains(p);
     if !doms.is_empty() && header_has_retry.get() {
         let c_ret = u.client.clone();
-        items.push(action_button(ActionProps {
+        items.push(command(ActionProps {
             id: Some("header-domain-retry".to_owned()),
             label: u.tr("重试", "Retry"),
             icon: Some(IconName::RefreshCw),
@@ -1230,7 +1269,7 @@ fn build_header_trailing(
     match p {
         Page::Dashboard if wide => {
             let c = u.client.clone();
-            items.push(action_button(ActionProps {
+            items.push(command(ActionProps {
                 id: None,
                 label: u.tr("刷新", "Refresh"),
                 icon: Some(IconName::RefreshCw),
@@ -1247,7 +1286,7 @@ fn build_header_trailing(
         Page::Profiles => {
             if is_desktop() {
                 let u_conv = u.clone();
-                items.push(action_button(ActionProps {
+                items.push(command(ActionProps {
                     id: Some("open-converter".to_owned()),
                     label: u.tr("转换", "Convert"),
                     icon: Some(IconName::Link),
@@ -1261,7 +1300,7 @@ fn build_header_trailing(
                     .client
                     .domains()
                     .ready_for_command(&[DomainName::Config, DomainName::Profiles]);
-                items.push(action_button(ActionProps {
+                items.push(command(ActionProps {
                     id: Some("refresh-profiles".to_owned()),
                     label: u.tr("全部更新", "Refresh all"),
                     icon: Some(IconName::RefreshCw),
@@ -1273,7 +1312,7 @@ fn build_header_trailing(
                     ..Default::default()
                 }));
                 let imp = u.import_intent;
-                items.push(action_button(ActionProps {
+                items.push(command(ActionProps {
                     id: Some("add-profile".to_owned()),
                     label: u.tr("添加订阅…", "Add subscription…"),
                     icon: Some(IconName::Plus),
@@ -1293,10 +1332,15 @@ fn build_header_trailing(
                     disabled: false,
                     on_press: Rc::new(move || imp.update(|n| *n += 1)),
                 }));
-                let ready = u
-                    .client
-                    .domains()
-                    .ready_for_command(&[DomainName::Config, DomainName::Profiles]);
+                // Bind readiness to the individual item. Reading it from the
+                // toolbar would recreate the trigger and sheet during a tap.
+                let client = u.client.clone();
+                let disabled = Reactive::Bound(Rc::new(move || {
+                    client.pending() > 0
+                        || !client
+                            .domains()
+                            .ready_for_command(&[DomainName::Config, DomainName::Profiles])
+                }));
                 let u_ref = u.clone();
                 let u_conv = u.clone();
                 items.push(object_menu(
@@ -1308,7 +1352,7 @@ fn build_header_trailing(
                             label: u.tr("全部更新", "Refresh all"),
                             icon: Some(IconName::RefreshCw),
                             danger: false,
-                            disabled: u.client.pending() > 0 || !ready,
+                            disabled,
                             run: Rc::new(move || u_ref.refresh_profiles()),
                         },
                         ObjectCommand {
@@ -1316,11 +1360,12 @@ fn build_header_trailing(
                             label: u.tr("订阅转换", "Converter"),
                             icon: Some(IconName::Link),
                             danger: false,
-                            disabled: false,
+                            disabled: Reactive::Static(false),
                             run: Rc::new(move || u_conv.navigate(Page::Converter, None)),
                         },
                     ],
                     false,
+                    menu_open,
                 ));
             }
         }
@@ -1340,7 +1385,7 @@ fn build_header_trailing(
                     && !u.client.is_pending("proxies.select")
                     && !u.client.is_pending("proxies.unfix"));
             let u_p = u.clone();
-            items.push(action_button(ActionProps {
+            items.push(command(ActionProps {
                 id: None,
                 label: u.tr("测试延迟", "Test latency"),
                 icon: Some(IconName::Zap),
@@ -1426,7 +1471,7 @@ fn build_header_trailing(
                 .ready_for_command(&[DomainName::Config, dom]);
             let dis = !has_items || !ready || u.client.pending() > 0;
             let u_c = u.clone();
-            items.push(action_button(ActionProps {
+            items.push(command(ActionProps {
                 id: Some("activity-clear-all".to_owned()),
                 label: if history {
                     u.tr("清空记录", "Clear")
@@ -1550,7 +1595,7 @@ fn build_header_trailing(
             let rec_sig = u.log_recording;
             let rec_int = u.log_recording_intent;
             let rec = rec_sig.get();
-            items.push(action_button(ActionProps {
+            items.push(command(ActionProps {
                 id: Some("log-recording".to_owned()),
                 label: if rec {
                     u.tr("暂停", "Pause")
@@ -1567,10 +1612,13 @@ fn build_header_trailing(
                 }),
                 ..Default::default()
             }));
+            if u.log_history.get() {
+                return items;
+            }
             let has_log_items = has_logs.get();
             let ready = u.client.domains().fresh_domains(&[DomainName::Logs]);
             let u_l = u.clone();
-            items.push(action_button(ActionProps {
+            items.push(command(ActionProps {
                 id: Some("logs-clear".to_owned()),
                 label: u.tr("清空…", "Clear…"),
                 icon: Some(IconName::Trash2),
@@ -1652,14 +1700,17 @@ fn build_header_trailing(
             }));
         }
         Page::Resources => {
-            let fresh = u
-                .client
-                .domains()
-                .fresh_domains(page_domains(Page::Resources));
+            let client = u.client.clone();
+            let fresh = computed(move || {
+                client
+                    .domains()
+                    .fresh_domains(page_domains(Page::Resources))
+            });
             if is_desktop() {
+                let fresh = fresh.get();
                 let ri = u.resource_intent;
                 let seq = res_seq.clone();
-                items.push(action_button(ActionProps {
+                items.push(command(ActionProps {
                     id: Some("lookup-rule".to_owned()),
                     label: u.tr("规则查询…", "Rule lookup…"),
                     icon: Some(IconName::Search),
@@ -1678,7 +1729,7 @@ fn build_header_trailing(
                 }));
                 let ri2 = u.resource_intent;
                 let seq2 = res_seq.clone();
-                items.push(action_button(ActionProps {
+                items.push(command(ActionProps {
                     id: Some("add-rule".to_owned()),
                     label: u.tr("添加规则…", "Add rule…"),
                     icon: Some(IconName::Plus),
@@ -1698,22 +1749,29 @@ fn build_header_trailing(
             } else {
                 let ri = u.resource_intent;
                 let seq = res_seq.clone();
-                items.push(icon_button(IconBtnProps {
-                    id: Some("add-rule".to_owned()),
-                    icon: IconName::Plus,
-                    label: u.tr("添加规则", "Add rule"),
-                    large: false,
-                    loading: false,
-                    disabled: !fresh,
-                    on_press: Rc::new(move || {
-                        let id = seq.get() + 1;
-                        seq.set(id);
-                        ri.set(Some(ResourceIntent {
-                            id,
-                            kind: ResourceIntentKind::Add,
-                        }));
-                    }),
-                }));
+                let label = u.tr("添加规则", "Add rule");
+                items.push(
+                    dynamic(move || {
+                        let seq = seq.clone();
+                        icon_button(IconBtnProps {
+                            id: Some("add-rule".to_owned()),
+                            icon: IconName::Plus,
+                            label: label.clone(),
+                            large: false,
+                            loading: false,
+                            disabled: !fresh.get(),
+                            on_press: Rc::new(move || {
+                                let id = seq.get() + 1;
+                                seq.set(id);
+                                ri.set(Some(ResourceIntent {
+                                    id,
+                                    kind: ResourceIntentKind::Add,
+                                }));
+                            }),
+                        })
+                    })
+                    .into_element(),
+                );
                 let ri2 = u.resource_intent;
                 let seq2 = res_seq.clone();
                 items.push(object_menu(
@@ -1724,7 +1782,7 @@ fn build_header_trailing(
                         label: u.tr("规则查询…", "Rule lookup…"),
                         icon: Some(IconName::Search),
                         danger: false,
-                        disabled: !fresh,
+                        disabled: Reactive::Bound(Rc::new(move || !fresh.get())),
                         run: Rc::new(move || {
                             let id = seq2.get() + 1;
                             seq2.set(id);
@@ -1735,6 +1793,7 @@ fn build_header_trailing(
                         }),
                     }],
                     false,
+                    menu_open,
                 ));
             }
         }
@@ -1778,7 +1837,7 @@ fn page_data_wrapper(
     let owner_r2 = route.clone();
     let content = dynamic(move || {
         if ready.get() {
-            return untracked(|| render());
+            return untracked(&render);
         }
         let err = if ui_view.route() == owner_r2 {
             ui_view.client.domains().error_domains(doms)
@@ -1845,7 +1904,7 @@ fn render_page(page: Page) -> AnyElement {
         Page::Logs => pages::logs::logs_page(),
         Page::Diagnostics => pages::tools::diagnostics_page(),
         Page::AdvancedDiagnostics => pages::tools::advanced_diagnostics_page(),
-        Page::Backups => pages::settings::backups_page(),
+        Page::Backups => pages::tools::backups_page(),
         Page::About => pages::tools::about_page(),
         Page::Privacy => pages::tools::privacy_page(),
         Page::Converter => pages::converter::converter_page(),

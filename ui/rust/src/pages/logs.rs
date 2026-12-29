@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -11,9 +12,9 @@ use crate::ui::context::{
     AppContext, Page, copy_text, current_route_owner, use_app, use_layout, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, DialogProps, IconBtnProps, ObjectCommand, TabOption, action_button,
-    bottom_sheet, dialog_modal, icon_button, object_menu, search_field, segmented_tabs,
-    sheet_action_item,
+    ActionKind, ActionProps, DialogProps, IconBtnProps, ObjectCommand, SegmentWidth, TabOption,
+    action_button, bottom_sheet, dialog_modal, icon_button, item_menu_state, object_menu,
+    search_field, segmented_tabs, sheet_action_item,
 };
 use crate::ui::icons::IconName;
 use crate::ui::page_error::page_error;
@@ -216,7 +217,7 @@ fn log_detail_content(
     let mod_name = extract_log_module(&entry.message, ui);
 
     let mut children = Vec::new();
-    if let Some(ref cbtn) = on_close_btn {
+    if use_layout().get().master_detail {
         children.push(
             view()
                 .flex_row()
@@ -245,14 +246,16 @@ fn log_detail_content(
                             false,
                         )),
                 )
-                .child(icon_button(IconBtnProps {
-                    id: Some("logs-detail-close".to_owned()),
-                    icon: IconName::X,
-                    label: ui.tr("关闭详情", "Close details"),
-                    large: false,
-                    loading: false,
-                    disabled: false,
-                    on_press: cbtn.clone(),
+                .children(on_close_btn.as_ref().map(|cbtn| {
+                    icon_button(IconBtnProps {
+                        id: Some("logs-detail-close".to_owned()),
+                        icon: IconName::X,
+                        label: ui.tr("关闭详情", "Close details"),
+                        large: false,
+                        loading: false,
+                        disabled: false,
+                        on_press: cbtn.clone(),
+                    })
                 }))
                 .into_element(),
         );
@@ -347,7 +350,7 @@ pub fn logs_page() -> AnyElement {
 
     let query = signal(String::new());
     let level = signal("all".to_owned());
-    let history = signal(false);
+    let history = ui.log_history;
     let selected: Signal<Option<LogEntry>> = signal(None);
     let paused_scroll = signal(false);
     let at_end = signal(true);
@@ -569,7 +572,8 @@ pub fn logs_page() -> AnyElement {
     let top_structure = computed({
         let u = ui.clone();
         move || {
-            let inline_toolbar = is_desktop() && layout.get().usable >= 720.0;
+            let inline_toolbar =
+                is_desktop() && layout.get().usable >= 720.0 * font_scale().max(1.0);
             (inline_toolbar, u.chinese.get(), dark())
         }
     });
@@ -606,15 +610,20 @@ pub fn logs_page() -> AnyElement {
                         },
                         move |val| {
                             let is_hist = val == "history";
-                            history.set(is_hist);
+                            if history.get_untracked() == is_hist {
+                                return;
+                            }
+                            batch(|| {
+                                selected.set(None);
+                                history.set(is_hist);
+                            });
                             if is_hist {
                                 lr_tab();
                             }
                         },
                         Some("logs-tab"),
                         false,
-                        Some(inline_toolbar),
-                        false,
+                        SegmentWidth::inline_if(inline_toolbar),
                         false,
                     )
                 });
@@ -641,8 +650,7 @@ pub fn logs_page() -> AnyElement {
                         move |v| level.set(v),
                         Some("logs-level"),
                         false,
-                        Some(inline_toolbar),
-                        false,
+                        SegmentWidth::inline_if(inline_toolbar),
                         true,
                     );
                     (search_box, lvl_tabs)
@@ -809,6 +817,9 @@ pub fn logs_page() -> AnyElement {
                     // Row-level memos skip rebuilding unchanged visible log entries.
                     let item_memo =
                         computed(move || rows_memo.with(|r| r.get(pos.index()).cloned()));
+                    let menu_open = item_menu_state(move || {
+                        item_memo.with(|r| r.as_ref().map(|x| x.key.clone()))
+                    });
                     let divider_memo =
                         computed(move || pos.index() + 1 < rows_memo.with(|r| r.len()));
                     let sel_memo = computed(move || {
@@ -851,7 +862,7 @@ pub fn logs_page() -> AnyElement {
                                 label: u.tr("复制日志", "Copy log"),
                                 icon: Some(IconName::Copy),
                                 danger: false,
-                                disabled: false,
+                                disabled: Reactive::Static(false),
                                 run: Rc::new(move || copy_text(&ui_cp, &msg_cp, &note_cp)),
                             },
                             ObjectCommand {
@@ -859,7 +870,7 @@ pub fn logs_page() -> AnyElement {
                                 label: u.tr("探测目标", "Probe target"),
                                 icon: Some(IconName::Activity),
                                 danger: false,
-                                disabled: false,
+                                disabled: Reactive::Static(false),
                                 run: Rc::new(move || pr_cmd(row_pr.clone())),
                             },
                         ];
@@ -948,6 +959,7 @@ pub fn logs_page() -> AnyElement {
                                 u.tr("日志操作", "Log actions"),
                                 cmds,
                                 true,
+                                menu_open,
                             ));
                         if divider {
                             container = container.border_b_1().border_color(Palette::LINE);
@@ -1182,14 +1194,14 @@ pub fn logs_page() -> AnyElement {
             let split_pad = !desktop && l.master_detail;
             let show_desktop_inspector =
                 desktop && l.master_detail && selected.with(Option::is_some);
-            if !(show_desktop_inspector || split_pad) {
+            if history.get() || !(show_desktop_inspector || split_pad) {
                 return view().into_element();
             }
             let u = ui_ws.clone();
             let active_entry = active_log_memo.get();
             let mut inspector = view()
                 .test_id("logs-detail-panel")
-                .w(px(if desktop { 360.0 } else { 320.0 }))
+                .w(px(l.inspector_width(if desktop { 360.0 } else { 320.0 })))
                 .min_h_0()
                 .ml(px(l.gap))
                 .rounded(px(radius_card()))

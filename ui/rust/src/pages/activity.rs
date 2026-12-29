@@ -1,6 +1,6 @@
-use std::cell::RefCell;
 use std::rc::Rc;
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -11,9 +11,9 @@ use crate::ui::context::{
     AppContext, Page, copy_text, use_app, use_layout, use_lifetime, use_view_state,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, ChoiceOption, DialogProps, IconBtnProps, ObjectCommand, TabOption,
-    action_button, bottom_sheet, compact_picker, dialog_modal, icon_button, object_menu_controlled,
-    search_field, segmented_tabs, sheet_action_item,
+    ActionKind, ActionProps, ChoiceOption, DialogProps, IconBtnProps, ObjectCommand, SegmentWidth,
+    TabOption, action_button, bottom_sheet, compact_picker, dialog_modal, icon_button,
+    item_menu_state, object_menu, search_field, segmented_tabs, sheet_action_item,
 };
 use crate::ui::icons::IconName;
 use crate::ui::manual_rule::{ManualRuleContext, manual_rule_dialog};
@@ -21,8 +21,9 @@ use crate::ui::surface::{
     FinishKind, apply_finish, detail_row, empty_state, hint_text, list_surface, separator, well,
 };
 use crate::ui::table::{
-    activity_table_header, activity_table_row, format_activity_elapsed, format_activity_time,
-    format_route_chain, history_status_label, history_status_tone, is_blocked_connection,
+    ActivityColumns, activity_table_header, activity_table_row, format_activity_elapsed,
+    format_activity_time, format_route_chain, history_status_label, history_status_tone,
+    is_blocked_connection,
 };
 use crate::ui::tokens::{Palette, StatusTone, font_note, font_sm, radius_card, spacing};
 
@@ -209,7 +210,7 @@ fn connection_details_rows(
         detail_row(
             None,
             ui.t("协议", "Protocol"),
-            &conn.network.to_ascii_uppercase(),
+            conn.network.to_ascii_uppercase(),
             None,
             false,
             false,
@@ -219,7 +220,7 @@ fn connection_details_rows(
         detail_row(
             None,
             ui.t("流量", "Traffic"),
-            &format!(
+            format!(
                 "↓ {} · ↑ {}",
                 bytes_u64(conn.download_bytes),
                 bytes_u64(conn.upload_bytes)
@@ -267,8 +268,7 @@ fn activity_detail_view(
     );
 
     let mut children = Vec::new();
-    if let Some(ref close_fn) = show_inline_header_close {
-        let close_btn = close_fn.clone();
+    if use_layout().get().master_detail {
         children.push(
             view()
                 .flex_row()
@@ -290,14 +290,16 @@ fn activity_detail_view(
                         )
                         .child(hint_text(subtitle, false)),
                 )
-                .child(icon_button(IconBtnProps {
-                    id: Some("activity-detail-close".to_owned()),
-                    icon: IconName::X,
-                    label: ui.tr("关闭详情", "Close details"),
-                    large: false,
-                    loading: false,
-                    disabled: false,
-                    on_press: close_btn,
+                .children(show_inline_header_close.map(|close_btn| {
+                    icon_button(IconBtnProps {
+                        id: Some("activity-detail-close".to_owned()),
+                        icon: IconName::X,
+                        label: ui.tr("关闭详情", "Close details"),
+                        large: false,
+                        loading: false,
+                        disabled: false,
+                        on_press: close_btn,
+                    })
                 }))
                 .into_element(),
         );
@@ -654,7 +656,7 @@ fn activity_page(history: bool) -> AnyElement {
     let top_structure = computed({
         let u = ui.clone();
         move || {
-            let wide_desktop = is_desktop() && layout.get().usable >= 720.0;
+            let wide_desktop = is_desktop() && layout.get().usable >= 720.0 * font_scale().max(1.0);
             (wide_desktop, u.chinese.get(), dark())
         }
     });
@@ -700,8 +702,7 @@ fn activity_page(history: bool) -> AnyElement {
                         },
                         Some("activity-view"),
                         false,
-                        Some(wide_desktop),
-                        false,
+                        SegmentWidth::inline_if(wide_desktop),
                         false,
                     )
                 });
@@ -728,8 +729,11 @@ fn activity_page(history: bool) -> AnyElement {
                     move |v| network.set(v),
                     Some("activity-net"),
                     false,
-                    if wide_desktop { Some(true) } else { None },
-                    !wide_desktop,
+                    if wide_desktop {
+                        SegmentWidth::Inline
+                    } else {
+                        SegmentWidth::Flex
+                    },
                     true,
                 );
 
@@ -852,11 +856,11 @@ fn activity_page(history: bool) -> AnyElement {
             let l = layout.get();
             let split_open = l.master_detail && !selected_id.with(String::is_empty);
             let table_usable = if split_open {
-                (l.usable - 330.0 - l.gap).max(320.0)
+                l.usable - l.inspector_width(330.0) - l.gap
             } else {
                 l.usable
             };
-            (table_usable >= 760.0, table_usable >= 560.0)
+            ActivityColumns::for_width(table_usable, history)
         });
         let active_sel_id_memo = computed(move || {
             let sel = selected_id.get();
@@ -900,7 +904,7 @@ fn activity_page(history: bool) -> AnyElement {
                         };
                         let divider = row_divider.get();
                         let u = ui_cell.clone();
-                        let (show_rule, show_traffic) = desktop_cols_memo.get();
+                        let columns = desktop_cols_memo.get();
                         let prefs = u.prefs();
                         let row_open = row.clone();
                         let sel_fn = sel_cell.clone();
@@ -916,11 +920,10 @@ fn activity_page(history: bool) -> AnyElement {
                             };
                         activity_table_row(
                             &row,
-                            history,
                             &prefs,
                             divider,
-                            show_rule,
-                            show_traffic,
+                            columns,
+                            row_selected.get(),
                             move || sel_fn(row_open.clone()),
                             close_cb,
                         )
@@ -928,25 +931,8 @@ fn activity_page(history: bool) -> AnyElement {
                     .into_element();
                 }
 
-                // Keep the row's action-menu open state anchored to the virtual slot so 1Hz
-                // byte-count / domain-phase updates never dismiss or flicker an open sheet.
-                let menu_open = signal(false);
-                let row_id_memo =
-                    computed(move || row_memo.with(|r| r.as_ref().map(|x| x.id.clone())));
-                let last_row_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-                {
-                    let last_rc = last_row_id.clone();
-                    effect(move || {
-                        let cur = row_id_memo.get();
-                        let mut prev = last_rc.borrow_mut();
-                        if *prev != cur {
-                            if prev.is_some() && menu_open.get_untracked() {
-                                menu_open.set(false);
-                            }
-                            *prev = cur;
-                        }
-                    });
-                }
+                let menu_open =
+                    item_menu_state(move || row_memo.with(|r| r.as_ref().map(|x| x.id.clone())));
 
                 let menu_meta = computed(move || {
                     row_memo.with(|r| {
@@ -1105,7 +1091,7 @@ fn activity_page(history: bool) -> AnyElement {
                             label: u.tr("连接详情…", "Connection details…"),
                             icon: Some(IconName::Info),
                             danger: false,
-                            disabled: false,
+                            disabled: Reactive::Static(false),
                             run: Rc::new(move || {
                                 if let Some(cur_row) = row_memo.get_untracked() {
                                     sel_d(cur_row);
@@ -1117,7 +1103,7 @@ fn activity_page(history: bool) -> AnyElement {
                             label: u.tr("复制目标地址", "Copy destination"),
                             icon: Some(IconName::Copy),
                             danger: false,
-                            disabled: false,
+                            disabled: Reactive::Static(false),
                             run: Rc::new(move || copy_text(&ui_d, &host_c, &notice_c)),
                         },
                         ObjectCommand {
@@ -1125,7 +1111,7 @@ fn activity_page(history: bool) -> AnyElement {
                             label: u.tr("以此域名添加规则…", "Add rule…"),
                             icon: Some(IconName::Plus),
                             danger: false,
-                            disabled: false,
+                            disabled: Reactive::Static(false),
                             run: Rc::new(move || {
                                 if let Some(cur_row) = row_memo.get_untracked() {
                                     rule_r(cur_row);
@@ -1137,14 +1123,14 @@ fn activity_page(history: bool) -> AnyElement {
                             label: ui_r.tr("关闭此连接", "Close connection"),
                             icon: Some(IconName::Unplug),
                             danger: true,
-                            disabled: !can_close,
+                            disabled: Reactive::Static(!can_close),
                             run: Rc::new(move || {
                                 close_connection_action(&ui_cls, cls_id.clone(), None);
                             }),
                         },
                     ];
 
-                    object_menu_controlled(
+                    object_menu(
                         Some(&format!("activity-menu-{row_id}")),
                         host,
                         cmds,
@@ -1192,8 +1178,8 @@ fn activity_page(history: bool) -> AnyElement {
         if is_desktop() {
             let uh = ui_head.clone();
             vl = vl.header(dynamic(move || {
-                let (show_rule, show_traffic) = desktop_cols_memo.get();
-                activity_table_header(history, &uh.prefs(), show_rule, show_traffic)
+                let columns = desktop_cols_memo.get();
+                activity_table_header(&uh.prefs(), columns)
             }));
         }
 
@@ -1296,7 +1282,8 @@ fn activity_page(history: bool) -> AnyElement {
                 {
                     let mut inspector =
                         view()
-                            .w(px(if desktop { 330.0 } else { 320.0 }))
+                            .test_id("activity-detail-panel")
+                            .w(px(l.inspector_width(if desktop { 330.0 } else { 320.0 })))
                             .min_h_0()
                             .ml(px(l.gap))
                             .rounded(px(radius_card()))
@@ -1328,7 +1315,7 @@ fn activity_page(history: bool) -> AnyElement {
                     inspector.into_element()
                 } else if split_pad {
                     let mut empty_pane = view()
-                        .w(px(320.0))
+                        .w(px(l.inspector_width(320.0)))
                         .min_h_0()
                         .ml(px(l.gap))
                         .rounded(px(radius_card()))

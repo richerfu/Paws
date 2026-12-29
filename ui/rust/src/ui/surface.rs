@@ -23,9 +23,6 @@ pub enum FinishKind {
     StopHover,
     StopPressed,
     Track,
-    Fill,
-    Knob,
-    KnobOn,
     Pill,
     Thumb,
     On,
@@ -110,12 +107,6 @@ pub fn finish_shadows(kind: FinishKind, is_dark: bool) -> Vec<BoxShadow> {
         (FinishKind::StopPressed, false) => vec![sh(0.0, 1.0, 2.0, 0.0, 0x700c16, 0.2, true)],
         (FinishKind::Track, true) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x000000, 0.25, true)],
         (FinishKind::Track, false) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x000000, 0.06, true)],
-        (FinishKind::Fill, true) => vec![sh(0.0, 1.0, 0.0, 0.0, 0xffffff, 0.3, true)],
-        (FinishKind::Fill, false) => vec![sh(0.0, 1.0, 0.0, 0.0, 0xffffff, 0.55, true)],
-        (FinishKind::Knob, true) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x000000, 0.45, false)],
-        (FinishKind::Knob, false) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x000000, 0.14, false)],
-        (FinishKind::KnobOn, true) => vec![sh(0.0, 1.0, 0.0, 0.0, 0x3c5a00, 0.18, false)],
-        (FinishKind::KnobOn, false) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x325504, 0.25, false)],
         (FinishKind::On, true) => vec![
             sh(0.0, 0.0, 0.0, 1.0, 0xffffff, 0.1, true),
             sh(0.0, 1.0, 1.0, 0.0, 0xffffff, 0.12, true),
@@ -185,15 +176,6 @@ pub fn apply_finish_style(s: StyleRefinement, kind: FinishKind, is_dark: bool) -
         (FinishKind::Track, _) => {
             s = s.border_color(Palette::TRACK_BORDER);
         }
-        (FinishKind::Fill, _) => {
-            s = s.border_color(AdaptiveColor::rgb(0x88b030, 0x8db536));
-        }
-        (FinishKind::Knob, _) => {
-            s = s.border_color(AdaptiveColor::rgb(0xd4d6d9, 0xc6c8cc));
-        }
-        (FinishKind::KnobOn, _) => {
-            s = s.border_color(AdaptiveColor::rgb(0x84ad2a, 0x8db536));
-        }
         (FinishKind::Menu, _) => {
             s = s.border_color(Palette::BORDER);
         }
@@ -207,8 +189,6 @@ pub fn apply_finish_style(s: StyleRefinement, kind: FinishKind, is_dark: bool) -
         FinishKind::Stop => s.bg(Palette::STOP_FILL),
         FinishKind::StopHover => s.bg(Palette::STOP_HOVER),
         FinishKind::StopPressed => s.bg(Palette::STOP_PRESSED),
-        FinishKind::Knob => s.bg(Palette::KNOB),
-        FinishKind::KnobOn => s.bg(AdaptiveColor::rgb(0xffffff, 0xffffff)),
         FinishKind::On => s.bg(AdaptiveColor::rgb(0xffffff, 0x4b4f57)),
         FinishKind::Menu => s.bg(Palette::POPOVER),
         _ => s,
@@ -495,7 +475,7 @@ pub fn list_row(props: ListRowProps) -> AnyElement {
             .label(props.title)
             .disabled(props.disabled)
             .focus_visible(focus_ring)
-            .on_press(move || cb());
+            .on_press(cb);
         if !props.disabled {
             row = row
                 .hover(|s| s.bg(Palette::hover()))
@@ -517,33 +497,23 @@ pub fn list_row(props: ListRowProps) -> AnyElement {
     }
 }
 
-pub fn meter_bar(ratio: f32) -> AnyElement {
-    let pct = ratio.clamp(0.0, 1.0) * 100.0;
-    let mut track = view()
+/// NSH Progress takes a percentage in 0..=100 and owns the indicator width
+/// and accessible value. No border on the indicator: zero must stay empty.
+pub fn meter_bar(id: &str, label: String, percent: f32) -> AnyElement {
+    nsh_base::progress()
+        .test_id(id)
+        .accessibility_label(label)
+        .value(percent)
         .w_full()
-        .h(px(7.0))
-        .rounded(px(9999.0))
-        .overflow_hidden()
-        .bg(Palette::TRACK)
-        .border_1();
-    track = apply_finish(track, FinishKind::Track);
-
-    let mut fill = view()
-        .h_full()
-        .w(percentage(pct))
-        .rounded(px(9999.0))
-        .bg(Palette::BRAND_FILL)
-        .border_1();
-    fill = apply_finish(fill, FinishKind::Fill);
-
-    track.child(fill).into_element()
-}
-
-pub struct SpeedCell {
-    pub label: String,
-    pub value: String,
-    pub total: String,
-    pub upload: bool,
+        .track_style(|s| {
+            s.w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .overflow_hidden()
+                .bg(Palette::TRACK)
+        })
+        .indicator_style(|s| s.h_full().rounded(px(3.0)).bg(Palette::ACCENT))
+        .into_element()
 }
 
 fn split_rate(text_val: &str) -> (String, Option<String>) {
@@ -552,100 +522,6 @@ fn split_rate(text_val: &str) -> (String, Option<String>) {
     } else {
         (text_val.to_owned(), None)
     }
-}
-
-pub fn speed_grid(down: SpeedCell, up: SpeedCell) -> AnyElement {
-    let stacked = window().width.0 < 340.0 || font_scale() > 1.35;
-    let make_cell = |cell: SpeedCell, has_divider: bool| -> AnyElement {
-        let (num, unit) = split_rate(&cell.value);
-        let arrow = if cell.upload {
-            IconName::ArrowUp
-        } else {
-            IconName::ArrowDown
-        };
-        let col = if cell.upload {
-            Palette::CHART_UPLOAD
-        } else {
-            Palette::CHART_DOWNLOAD
-        };
-        let mut rate_row = view().flex_row().items_baseline().gap(px(4.0)).child(
-            text(num)
-                .number_of_lines(1)
-                .text_size(px(if pointer() { 20.0 } else { 22.0 }))
-                .line_height(px(if pointer() { 26.0 } else { 28.0 }))
-                .font_weight(FontWeight::BOLD)
-                .tabular_nums()
-                .text_color(Palette::TEXT),
-        );
-        if let Some(u) = unit {
-            rate_row = rate_row.child(
-                text(u.trim().to_owned())
-                    .text_size(px(font_xs()))
-                    .line_height(px(16.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .tabular_nums()
-                    .text_color(Palette::MUTED),
-            );
-        }
-        let mut cell_view = view()
-            .flex_1()
-            .min_w_0()
-            .px(px(spacing::LG))
-            .py(px(spacing::MD))
-            .gap(px(spacing::XXS));
-        if has_divider {
-            cell_view = if stacked {
-                cell_view.border_b_1().border_color(Palette::LINE)
-            } else {
-                cell_view.border_r_1().border_color(Palette::LINE)
-            };
-        }
-        cell_view
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(spacing::XS))
-                    .child(icon(arrow, 14.0, col))
-                    .child(
-                        text(cell.label)
-                            .text_size(px(font_xs()))
-                            .line_height(px(16.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(Palette::MUTED),
-                    ),
-            )
-            .child(rate_row)
-            .child(
-                text(cell.total)
-                    .number_of_lines(1)
-                    .text_size(px(font_xs()))
-                    .line_height(px(16.0))
-                    .tabular_nums()
-                    .text_color(Palette::MUTED),
-            )
-            .into_element()
-    };
-
-    let mut box_el = view()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .rounded(px(radius_card()))
-        .border_curve(BorderCurve::Continuous)
-        .bg(Palette::PANEL)
-        .border_1()
-        .border_color(Palette::BORDER);
-    box_el = if stacked {
-        box_el.flex_col()
-    } else {
-        box_el.flex_row()
-    };
-    box_el = apply_finish(box_el, FinishKind::Card);
-    box_el
-        .child(make_cell(down, true))
-        .child(make_cell(up, false))
-        .into_element()
 }
 
 pub struct ReactiveSpeedCell {
@@ -1019,14 +895,6 @@ pub fn empty_state(
         wrap = wrap.child(view().mt(px(spacing::XS)).child(act));
     }
     wrap.into_element()
-}
-
-pub fn body_text(content: impl Into<String>) -> AnyElement {
-    text(content.into())
-        .text_size(px(font_sm()))
-        .line_height(px(22.0))
-        .text_color(Palette::TEXT)
-        .into_element()
 }
 
 pub fn form_footer(children: Vec<AnyElement>) -> AnyElement {

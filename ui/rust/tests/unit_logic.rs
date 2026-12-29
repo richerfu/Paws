@@ -265,9 +265,11 @@ fn proxy_group_resolution_and_summary() {
 
 #[test]
 fn query_matching_and_locale_helpers() {
-    let mut prefs = Preferences::default();
-    prefs.language = "system".into();
-    prefs.system_locale = "zh-Hans-CN".into();
+    let mut prefs = Preferences {
+        language: "system".into(),
+        system_locale: "zh-Hans-CN".into(),
+        ..Default::default()
+    };
     assert!(is_chinese(&prefs));
     prefs.language = "en".into();
     assert!(!is_chinese(&prefs));
@@ -893,4 +895,65 @@ fn normalize_js_numbers_and_domain_store_strict_typed_deserialization() {
     app.wait_for("strict-decode-done")
         .expect("strict decode probe should finish");
     RESULT.lock().unwrap().take().unwrap().unwrap();
+}
+
+#[test]
+fn vpn_wire_collections_default_to_absent_not_null() {
+    // Both engines.decision and settings.vpn are decoded by the core as
+    // Vec / BTreeMap with serde defaults. Null bypasses those defaults.
+    let mut opts = paws_nsh::model::VpnOptions::default();
+    let minimal = serde_json::to_value(&opts).unwrap();
+    for key in [
+        "trustedApplications",
+        "blockedApplications",
+        "dnsFallbacks",
+        "dnsNameserverPolicy",
+    ] {
+        assert!(minimal.get(key).is_none(), "{key}");
+    }
+    opts.trusted_applications = Some(Vec::new());
+    opts.blocked_applications = Some(vec!["example.app".to_owned()]);
+    let explicit = serde_json::to_value(&opts).unwrap();
+    assert_eq!(explicit["trustedApplications"], serde_json::json!([]));
+    assert_eq!(
+        explicit["blockedApplications"],
+        serde_json::json!(["example.app"])
+    );
+}
+
+#[test]
+fn appearance_radio_group_handles_tab_and_arrows() {
+    struct ThemePicker;
+    impl Component for ThemePicker {
+        type Props = ();
+        type Event = NoEvent;
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            use paws_nsh::ui::controls::{ChoiceOption, radio_group};
+            let theme = nsh_core::prelude::signal("system".to_owned());
+            radio_group(
+                "Theme".to_owned(),
+                vec![
+                    ChoiceOption::simple("system", "System"),
+                    ChoiceOption::simple("dark", "Dark"),
+                ],
+                move || theme.get(),
+                move |v| theme.set(v),
+                true,
+                Some("theme"),
+            )
+        }
+    }
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<ThemePicker>());
+    cfg.environment.os = nsh_core::platform::Os::Linux;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:theme-system").unwrap();
+    app.press_key("tab").unwrap();
+    for (key, id) in [("down", "id:theme-dark"), ("up", "id:theme-system")] {
+        app.press_key(key).unwrap();
+        assert_eq!(
+            app.screen().accessibility_state(id).unwrap().checked,
+            Some(nsh_core::Checked::True)
+        );
+    }
 }
