@@ -555,7 +555,12 @@ impl Application {
                     Ok::<_, std::io::Error>(reply == [5, 0])
                 })
                 .await;
-                json!({"available":matches!(available, Ok(Ok(true)))})
+                let packets = if service.packet_bridge {
+                    Some(paws_core::probe_mesh(port).await)
+                } else {
+                    None
+                };
+                json!({"available":matches!(available, Ok(Ok(true))),"packets":packets})
             }
             "settings.overrides" => {
                 let p: OverrideRead = payload(p)?;

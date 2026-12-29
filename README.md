@@ -55,6 +55,8 @@ ownership, configuration revisions, disposal and acceptance requirements.
 - EasyTier coexistence in rule mode on all three engines. Import a local
   SOCKS5 listener and private IPv4 subnets under Settings → Overrides → Mesh.
   Paws owns the system VPN and routes matching TCP connections to EasyTier.
+  With the HarmonyOS companion enabled, it also handles IPv4 UDP, ping
+  and Magic DNS for peer names such as `laptop.et.net`.
 - **HarmonyOS integration**: one system continuous-task notification, service
   card, Live View, per-application VPN allow/bypass lists, lifecycle journal,
   and bounded process/exit evidence.

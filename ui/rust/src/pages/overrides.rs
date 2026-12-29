@@ -744,8 +744,13 @@ impl Edit {
                     service["name"].as_str().unwrap_or_default()
                 ),
                 format!(
-                    "127.0.0.1:{} · TCP\n{}",
+                    "127.0.0.1:{} · {}\n{}",
                     service["port"].as_str().unwrap_or_default(),
+                    if service["packetBridge"] == true {
+                        "TCP · UDP · Ping · Magic DNS"
+                    } else {
+                        "TCP"
+                    },
                     service["cidrs"].as_str().unwrap_or_default()
                 ),
                 None,
@@ -771,6 +776,15 @@ impl Edit {
                     false,
                 ));
             }
+        }
+        if v["mesh"]
+            .as_array()
+            .is_some_and(|services| services.iter().any(|s| s["packetBridge"] == true))
+        {
+            rows.push(hint_text(u.tr(
+                "系统 VPN 会先转发组网 UDP。下方的 REJECT 规则防止混合代理端口的 UDP 请求误走其他线路。",
+                "The VPN forwards mesh UDP before engine rules run. REJECT prevents mixed-port UDP requests from falling through to other routes.",
+            ),false));
         }
         let rules = list("firstRules");
         if !rules.is_empty() {

@@ -40,6 +40,7 @@ pub(super) fn management_epoch(endpoint: &paws_engine::EngineControllerEndpoint)
 pub(super) struct ActiveEngineSession {
     pub(super) attempt: String,
     pub(super) session: Arc<dyn EngineSession>,
+    pub(super) mesh: Option<Arc<paws_vpn::MeshBridge>>,
 }
 
 pub fn register_engine_process_resolver(resolver: Option<Arc<dyn paws_engine::ProcessResolver>>) {
@@ -642,6 +643,30 @@ impl CoreHandle {
         let controller = plan.controller_endpoint.clone();
         Ok((selected, plan.config()?, revision, controller))
     }
+    fn mesh_bridge(&self, fd: i32) -> Result<Option<Arc<paws_vpn::MeshBridge>>, PawsError> {
+        let routes = {
+            let state = self.lock_state()?;
+            let Some(active) = runtime_metadata::active_mesh(&state.profiles) else {
+                return Ok(None);
+            };
+            active
+                .mesh
+                .iter()
+                .filter(|s| s.enabled && s.packet_bridge)
+                .map(|s| {
+                    Ok(paws_vpn::MeshRoute {
+                        port: s.port_number()?,
+                        networks: s.networks()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, PawsError>>()?
+        };
+        if routes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(paws_vpn::MeshBridge::start(fd, routes)?)))
+    }
+
     pub async fn start_engine(
         self: &Arc<Self>,
         fd: i32,
@@ -682,11 +707,14 @@ impl CoreHandle {
             )
             .map_err(engine_error)?,
         );
+        let mesh = self.mesh_bridge(fd)?;
+        let fd = mesh.as_ref().map_or(fd, |m| m.engine_fd());
         *self
             .active_engine
             .lock()
             .map_err(|_| PawsError::Core("active engine lock poisoned".into()))? =
             Some(ActiveEngineSession {
+                mesh,
                 attempt: attempt_id.to_owned(),
                 session: session.clone(),
             });
@@ -766,7 +794,15 @@ impl CoreHandle {
             };
             let tunnel =
                 tunnel.ok_or_else(|| PawsError::Core("active meow tunnel is not loaded".into()))?;
-            self.start_meow_session(fd, options, tunnel, sniffer)
+            // TunSession holds the engine end of the datagram pair. Keep its
+            // owner across a network handover instead of wrapping it twice.
+            let mesh = self
+                .active_engine
+                .lock()
+                .map_err(|_| PawsError::Core("active engine lock poisoned".into()))?
+                .as_ref()
+                .and_then(|active| active.mesh.clone());
+            self.start_meow_session(fd, options, tunnel, sniffer, mesh)
                 .await?;
             let services = self.active_engine_services()?;
             {
@@ -1022,8 +1058,14 @@ impl CoreHandle {
         options: VpnOptions,
         tunnel: Tunnel,
         sniffer: SnifferConfig,
+        existing_mesh: Option<Arc<paws_vpn::MeshBridge>>,
     ) -> Result<u64, PawsError> {
         self.stop_active_engine().await?;
+        let mesh = match existing_mesh {
+            Some(mesh) => Some(mesh),
+            None => self.mesh_bridge(fd)?,
+        };
+        let fd = mesh.as_ref().map_or(fd, |m| m.engine_fd());
         let services_plan = {
             let state = self.lock_state()?;
             paws_engine::EngineServicePlan {
@@ -1066,6 +1108,7 @@ impl CoreHandle {
             .lock()
             .map_err(|_| PawsError::Core("active engine lock poisoned".into()))? =
             Some(ActiveEngineSession {
+                mesh,
                 attempt,
                 session: session.clone(),
             });
@@ -1631,6 +1674,7 @@ mod tests {
         let (core, root) = managed_core(endpoint.clone()).await;
         let binding = Arc::new(Mutex::new(endpoint));
         *core.active_engine.lock().unwrap() = Some(ActiveEngineSession {
+            mesh: None,
             attempt: "attempt-a".into(),
             session: Arc::new(BindingPublication {
                 endpoint: binding.clone(),
@@ -1668,6 +1712,7 @@ mod tests {
         let (core, root) = managed_core(endpoint.clone()).await;
         let revision = core.lock_state().unwrap().config_revision;
         *core.active_engine.lock().unwrap() = Some(ActiveEngineSession {
+            mesh: None,
             attempt: "attempt-a".into(),
             session: Arc::new(SwitchingBinding {
                 sample: SampleSession {
@@ -1708,6 +1753,7 @@ mod tests {
             state.platform_controller_endpoint = Some(endpoint.clone());
         }
         *core.active_engine.lock().unwrap() = Some(ActiveEngineSession {
+            mesh: None,
             attempt: "attempt-a".into(),
             session: Arc::new(SampleSession {
                 endpoint,
@@ -1791,6 +1837,7 @@ mod tests {
                 state.telemetry_revision
             };
             *core.active_engine.lock().unwrap() = Some(ActiveEngineSession {
+                mesh: None,
                 attempt: "attempt-a".into(),
                 session: Arc::new(SampleSession {
                     endpoint,
@@ -1882,6 +1929,7 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let (core, root) = managed_core(endpoint.clone()).await;
         *core.active_engine.lock().unwrap() = Some(ActiveEngineSession {
+            mesh: None,
             attempt: "attempt-a".into(),
             session: Arc::new(SampleSession {
                 endpoint,

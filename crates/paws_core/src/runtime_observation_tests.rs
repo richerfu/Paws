@@ -786,6 +786,7 @@ async fn a_held_archive_cannot_stall_traffic_publication_and_native_stop_joins_i
         .clone()
         .unwrap();
     *fixture.core.active_engine.lock().unwrap() = Some(engine::ActiveEngineSession {
+        mesh: None,
         attempt: "owner-a".into(),
         session: Arc::new(TrafficOwner {
             endpoint,

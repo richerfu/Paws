@@ -7,6 +7,9 @@ rust-version.workspace = true
 
 [dependencies]
 futures.workspace = true
+hickory-proto.workspace = true
+ipnet.workspace = true
+getrandom.workspace = true
 paws_model.workspace = true
 paws_engine.workspace = true
 libc.workspace = true

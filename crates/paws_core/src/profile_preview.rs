@@ -235,6 +235,7 @@ mod tests {
             let mut draft = state.profiles.override_draft(&id).unwrap();
             draft.options.mesh.push(paws_profile::MeshService {
                 name: "LAN".into(),
+                packet_bridge: false,
                 port: "10852".into(),
                 enabled: true,
                 cidrs: "10.42.0.0/24".into(),

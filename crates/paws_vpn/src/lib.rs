@@ -21,6 +21,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant};
 
 mod dns;
+mod mesh;
+pub use mesh::{probe_mesh, MeshBridge, MeshRoute};
 mod netstack;
 mod packet;
 

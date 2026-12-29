@@ -35,6 +35,21 @@ dns:
 "#;
 
 #[test]
+fn old_services_remain_tcp_only_until_explicitly_enabled() {
+    let imported = MeshService::from_snippet(CLASH).unwrap();
+    assert!(imported.packet_bridge);
+    let mut saved = serde_json::to_value(&imported).unwrap();
+    assert_eq!(
+        saved.as_object_mut().unwrap().remove("packetBridge"),
+        Some(true.into())
+    );
+    let mut old: MeshService = serde_json::from_value(saved).unwrap();
+    assert!(!old.packet_bridge);
+    old.packet_bridge = true;
+    assert_eq!(old, imported);
+}
+
+#[test]
 fn only_accept_local_socks_and_explicit_non_overlapping_destinations() {
     let a = MeshService::from_snippet(CLASH).unwrap();
     assert_eq!(a,MeshService::from_snippet(r#"{"outbounds":[{"type":"socks","tag":"EasyTier-Lab","server":"127.0.0.1","server_port":10852,"version":"5","network":"tcp"}],"route":{"rules":[{"ip_cidr":["10.42.0.0/24","192.168.50.0/24"],"outbound":"EasyTier-Lab"}]}}"#).unwrap());
@@ -80,6 +95,7 @@ async fn mesh_is_profile_local_and_routed_before_lan_on_all_three_engines() {
     assert!(store.preview_overrides(&id, duplicate).is_err());
     let preview = store.preview_overrides(&id, d.clone()).unwrap();
     assert_eq!(preview["mesh"][0]["port"], "10852");
+    assert_eq!(preview["mesh"][0]["packetBridge"], true);
     store.save_overrides(&id, d.clone()).unwrap();
     drop(store);
     let mut store = ProfileStore::open(dir.path().to_owned()).unwrap();

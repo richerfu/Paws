@@ -45,7 +45,11 @@ impl Edit {
                 self.busy.set("");
                 match result {
                     Ok(v) if test.is_some() => {
-                        if v["available"] == true {
+                        if v["available"] == true && v["packets"] == false {
+                            self.error.set(ui.tr("TCP 已连接。UDP 服务未响应，请检查 EasyTier 版本及本机端口。", "TCP is ready. Check the EasyTier version and port for UDP support."));
+                        } else if v["packets"] == true && v["available"] == true {
+                            ui.client.push_notice(ui.tr("本机 TCP 和 UDP 服务正常，尚未检测远端设备", "Local TCP and UDP are ready. Remote peers were not tested."));
+                        } else if v["available"] == true {
                             ui.client.push_notice(ui.tr(
                                 "本机 SOCKS5 握手成功，尚未检测远端设备",
                                 "SOCKS5 responded locally. Remote devices were not tested.",
@@ -193,7 +197,7 @@ impl Edit {
                             .find(|name| items.iter().all(|s| s["name"] != **name))
                             .unwrap();
                         items.push(
-                            json!({"name":name,"port":port.to_string(),"enabled":true,"cidrs":""}),
+                            json!({"name":name,"port":port.to_string(),"enabled":true,"packetBridge":true,"cidrs":""}),
                         );
                         items.len() - 1
                     })
@@ -216,7 +220,7 @@ impl Edit {
                 move |key| self.service.set(key.parse().unwrap_or_default()),
             ));
         }
-        list.push(hint_text(u.tr("仅在规则模式下使用。Paws 会让 EasyTier 自身绕过 VPN。组网目标仅走本机 TCP 代理，断开后不会切换到普通代理。","Requires rule mode. EasyTier bypasses the VPN. Mesh traffic uses local TCP only, with no fallback if disconnected."),false));
+        list.push(hint_text(u.tr("仅在规则模式下使用。Paws 会让 EasyTier 自身绕过 VPN。组网断开后，目标流量不会切换到普通代理。","Requires rule mode. EasyTier bypasses the VPN. Mesh traffic has no fallback when disconnected."),false));
         let left = card(
             Some(t("组网共存", "Mesh networking")),
             Some(t(
@@ -268,6 +272,7 @@ impl Edit {
         });
         let fields = vec![
             self.toggle("mesh-enabled", &format!("{base}/enabled"), t("启用此服务", "Enable service"), None),
+            self.toggle("mesh-packets", &format!("{base}/packetBridge"), t("UDP、Ping 与 Magic DNS", "UDP, ping and Magic DNS"), Some(t("需要新版鸿蒙 EasyTier。通过系统 VPN 访问节点名.et.net，旧版请关闭此项。", "Requires the latest HarmonyOS EasyTier. Use node.et.net over the system VPN. Turn off for older versions."))),
             self.input("mesh-name", &format!("{base}/name"), t("名称", "Name"), "EasyTier", 1),
             self.input("mesh-port", &format!("{base}/port"), t("本机端口 · 127.0.0.1", "Port · 127.0.0.1"), "10852", 1),
             self.input("mesh-cidrs", &format!("{base}/cidrs"), t("组网网段 · 每行一个", "Subnets · one per line"), "10.42.0.0/24", 3),
@@ -278,7 +283,7 @@ impl Edit {
             action_row(vec![test_button, remove_button]),
         ];
         let right = card(
-            Some(t("本地 SOCKS5", "Local SOCKS5")),
+            Some(t("本机服务", "Local service")),
             None,
             None,
             false,

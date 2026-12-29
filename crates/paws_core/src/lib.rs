@@ -14,6 +14,7 @@ use paws_model::{
     TrafficHistoryPoint, TrafficSnapshot, VpnEngine, VpnLifecycle, VpnOptions,
 };
 use paws_profile::{normalize_profile_content, ProfileCheckpoint, ProfileStore};
+pub use paws_vpn::probe_mesh;
 use paws_vpn::{TunSession, TunStats, VpnLifecycle as NativeVpnLifecycle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -2904,7 +2905,7 @@ impl CoreHandle {
         let tunnel = tunnel
             .ok_or_else(|| PawsError::Core("activate a profile before starting VPN".to_owned()))?;
         let generation = self
-            .start_meow_session(fd, options.clone(), tunnel.clone(), sniffer_config)
+            .start_meow_session(fd, options.clone(), tunnel.clone(), sniffer_config, None)
             .await?;
         let services = self.active_engine_services()?;
         let app_http_proxy = services.app_http_proxy;

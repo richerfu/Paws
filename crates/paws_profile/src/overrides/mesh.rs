@@ -11,6 +11,8 @@ const EASYTIER: &str = "com.eazytier.eazytier";
 pub struct MeshService {
     pub name: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub packet_bridge: bool,
     pub port: String,
     pub cidrs: String,
 }
@@ -31,7 +33,7 @@ impl MeshService {
             .ok_or_else(|| error("Mesh port must be between 1024 and 65535"))
     }
 
-    fn networks(&self) -> Result<Vec<Ipv4Net>, PawsError> {
+    pub fn networks(&self) -> Result<Vec<Ipv4Net>, PawsError> {
         let mut result = Vec::new();
         for line in lines(&self.cidrs) {
             let net = line
@@ -103,6 +105,7 @@ impl MeshService {
         let service = Self {
             name: name.to_owned(),
             enabled: true,
+            packet_bridge: true,
             port: port.as_u64().ok_or_else(invalid)?.to_string(),
             cidrs: ranges.join("\n"),
         };
@@ -222,7 +225,8 @@ pub(super) fn inject(root: &mut Mapping, services: &[MeshService]) -> Result<(),
             return Err(error("Mesh proxy name conflicts with subscription"));
         }
         for n in s.networks()? {
-            // A TCP-only outbound can be skipped for UDP by a rule engine.
+            // The VPN bridge handles mesh UDP before the engine. Never let
+            // a mixed-port request or a legacy TCP-only service fall through.
             rules.push(format!(
                 "AND,((NETWORK,UDP),(IP-CIDR,{n},no-resolve)),REJECT"
             ));
