@@ -405,7 +405,13 @@ pub struct MockHost {
 
 impl MockHost {
     pub fn new() -> Self {
-        let state = Arc::new(Mutex::new(MockHostState::default()));
+        Self::with_language("zh_cn")
+    }
+
+    pub fn with_language(language: &str) -> Self {
+        let mut fixture = MockHostState::default();
+        fixture.preferences["language"] = json!(language);
+        let state = Arc::new(Mutex::new(fixture));
         let channel = HostChannel::new();
 
         {
@@ -714,6 +720,23 @@ impl MockHost {
                                     "reasons": []
                                 })
                             }
+                        }
+                        "settings.overrides" => json!({
+                            "profileName":"Office QA",
+                            "options":{
+                                "network":{"enabled":false,"ipv6":false,"routes":"","addresses":"","tcpConcurrent":false,"unifiedDelay":false,"hosts":""},
+                                "dns":{"enabled":false,"mode":"","fakeIpRange":"","fakeIpFilter":"","bootstrap":"","proxyServers":"","directServers":"","ipv6":false,"preferH3":false,"respectRules":false,"fallbackDomains":"","fallbackCidrs":""},
+                                "scripts":[]
+                            },
+                            "resolver":{"enabled":false,"upstreams":"1.1.1.1","fallbacks":"","policy":""},
+                            "rules":"DOMAIN,local.test,DIRECT"
+                        }),
+                        "settings.previewOverrides"=>json!({"addresses":["172.19.0.1/30"],"routes":["0.0.0.0/0"],"ruleCount":2,"scriptCount":1,"firstRules":["DOMAIN,example.org,DIRECT"],"dnsMode":"fake-ip"}),
+                        "settings.applyOverrides"=>{
+                            guard.revision+=1;
+                            guard.config_revision+=1;
+                            changed.push("config");
+                            json!({"revision":guard.config_revision.to_string()})
                         }
                         "settings.vpn" => {
                             if let Some(opts) = payload.get("options").and_then(|v| v.as_object()) {

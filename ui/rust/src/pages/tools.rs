@@ -203,6 +203,13 @@ pub fn tools_page() -> AnyElement {
                             summary: network_summary,
                         },
                         ToolRowSpec {
+                            page: Page::Overrides,
+                            icon: IconName::Layers,
+                            badge_bg: Palette::info_fill(),
+                            badge_fg: Palette::INFO,
+                            summary: u.tr("路由、DNS、规则与脚本", "Routes, DNS, rules & scripts"),
+                        },
+                        ToolRowSpec {
                             page: Page::Appearance,
                             icon: IconName::Palette,
                             badge_bg: Palette::violet_fill(),

@@ -1450,3 +1450,158 @@ fn diagnostics_require_a_current_group_and_keep_the_doh_draft_on_refresh() {
             .any(|c| c.command == "diagnostics.serviceDns")
     );
 }
+
+#[test]
+fn profile_override_tabs_preserve_pending_inputs_and_require_preview_and_confirmation() {
+    for device in ["phone", "pad", "desktop"] {
+        let host = MockHost::new();
+        let mut app = match device {
+            "phone" => start_phone(&host, "zh-CN"),
+            "pad" => start_tablet(&host, "zh-CN"),
+            _ => start_desktop(&host, "zh-CN"),
+        };
+        if device == "phone" {
+            app.wait_for("id:nav-tools").unwrap();
+            app.press("id:nav-tools").unwrap();
+            app.press("id:tool-overrides").unwrap();
+        } else {
+            app.wait_for("id:desktop-nav-settings").unwrap();
+            app.press("id:desktop-nav-settings").unwrap();
+            app.wait_for("id:network-overrides").unwrap();
+            app.press("id:network-overrides").unwrap();
+        }
+        app.wait_for("id:override-scope").unwrap();
+        app.wait_for("id:override-network").unwrap();
+        app.press("id:override-network").unwrap();
+        app.wait_for("id:override-addresses").unwrap();
+        app.type_text("id:override-routes", "10.0.0.0/8").unwrap();
+        app.press("id:override-tab-dns").unwrap();
+        app.press("id:override-dns").unwrap();
+        app.wait_for("id:override-mode").unwrap();
+        app.press("id:override-mode").unwrap();
+        app.wait_for("id:select-option-fake-ip").unwrap();
+        app.press("id:select-option-fake-ip").unwrap();
+        app.wait_for("id:override-fake-filter").unwrap();
+        app.type_text("id:override-fake-filter", "*.example.test")
+            .unwrap();
+        app.press("id:override-tab-rules").unwrap();
+        app.press("id:override-insert-domain").unwrap();
+        app.press("id:override-tab-scripts").unwrap();
+        app.press("id:override-script-add").unwrap();
+        app.wait_for("id:override-script-name").unwrap();
+        app.type_text("id:override-script-code", "/* 检查编辑 */")
+            .unwrap();
+        app.press("id:override-script-enabled").unwrap();
+        app.press("id:override-script-add").unwrap();
+        app.press("id:override-script-up").unwrap();
+        app.press("id:override-tab-network").unwrap();
+        app.wait_for("id:override-routes").unwrap();
+        app.press("id:override-preview").unwrap();
+        app.wait_for("id:override-preview-result").unwrap();
+        let sent = host
+            .commands()
+            .into_iter()
+            .find(|r| r.command == "settings.previewOverrides")
+            .unwrap();
+        let d = &sent.payload["draft"];
+        assert_eq!(d["options"]["network"]["routes"], "10.0.0.0/8");
+        assert_eq!(d["options"]["dns"]["fakeIpFilter"], "*.example.test");
+        assert_eq!(d["options"]["dns"]["mode"], "fake-ip");
+        assert_eq!(d["options"]["scripts"][0]["enabled"], false);
+        assert_eq!(d["options"]["scripts"][1]["enabled"], true);
+        assert!(
+            d["options"]["scripts"][1]["source"]
+                .as_str()
+                .unwrap()
+                .contains("检查编辑")
+        );
+        assert_eq!(
+            d["rules"],
+            "DOMAIN,local.test,DIRECT\nDOMAIN,example.org,DIRECT"
+        );
+        app.on_dialog(|_| DialogAnswer::Press("取消".to_owned()));
+        app.press("id:override-apply").unwrap();
+        app.wait(Duration::from_millis(40)).unwrap();
+        assert!(
+            !host
+                .commands()
+                .iter()
+                .any(|r| r.command == "settings.applyOverrides")
+        );
+        app.on_dialog(|_| DialogAnswer::Press("应用".to_owned()));
+        app.press("id:override-apply").unwrap();
+        app.wait_for("id:override-network").unwrap();
+        let saved = host
+            .commands()
+            .into_iter()
+            .find(|r| r.command == "settings.applyOverrides")
+            .unwrap();
+        assert_eq!(saved.payload, sent.payload);
+        app.press("id:nav-back").unwrap();
+    }
+}
+
+#[test]
+fn overrides_keep_the_draft_on_preview_failure_and_guard_dismissal() {
+    let host = MockHost::with_language("en");
+    let mut app = start_phone(&host, "en-US");
+    app.wait_for("id:nav-tools").unwrap();
+    app.press("id:nav-tools").unwrap();
+    app.press("id:tool-overrides").unwrap();
+    app.wait_for("id:override-tab-scripts").unwrap();
+    app.press("id:override-tab-scripts").unwrap();
+    app.press("id:override-script-add").unwrap();
+    app.press("id:override-script-enabled").unwrap();
+    host.set_failing_command("settings.previewOverrides", Some("Invalid script"));
+    app.press("id:override-preview").unwrap();
+    app.wait_for("id:override-error").unwrap();
+    assert!(app.screen().matches("id:override-script-code").unwrap());
+    app.on_dialog(|_| DialogAnswer::Press("Keep editing".into()));
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:override-error").unwrap();
+    app.on_dialog(|_| DialogAnswer::Press("Discard changes".into()));
+    app.press("id:nav-back").unwrap();
+    app.wait_for("id:settings-hub").unwrap();
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|c| c.command == "settings.applyOverrides")
+    );
+}
+
+#[test]
+fn override_editor_waits_for_updated_config_and_keeps_edits_during_refresh() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+    app.wait_for("id:desktop-nav-settings").unwrap();
+    app.press("id:desktop-nav-settings").unwrap();
+    app.wait_for("id:network-overrides").unwrap();
+    host.set_failing_query("config", true);
+    host.push_domain_changed("config");
+    app.wait(Duration::from_millis(100)).unwrap();
+    app.press("id:network-overrides").unwrap();
+    app.wait_for("id:override-retry-config").unwrap();
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|c| c.command == "settings.overrides")
+    );
+    host.set_failing_query("config", false);
+    app.press("id:override-retry-config").unwrap();
+    app.wait_for("id:override-network").unwrap();
+    app.press("id:override-tab-scripts").unwrap();
+    app.press("id:override-script-add").unwrap();
+    app.wait_for("id:override-script-code").unwrap();
+    host.push_domain_changed("config");
+    app.wait(Duration::from_millis(100)).unwrap();
+    assert!(app.screen().matches("id:override-script-code").unwrap());
+    assert_eq!(
+        host.commands()
+            .iter()
+            .filter(|c| c.command == "settings.overrides")
+            .count(),
+        1
+    );
+}

@@ -1912,6 +1912,7 @@ fn render_page(page: Page) -> AnyElement {
         Page::ActivityDetail => pages::activity::activity_detail_page(),
         Page::Resources => pages::resources::resources_page(),
         Page::Settings => pages::settings::settings_page(),
+        Page::Overrides => pages::overrides::overrides_page(),
         Page::Appearance => pages::settings::appearance_page(),
         Page::Logs => pages::logs::logs_page(),
         Page::Diagnostics => pages::tools::diagnostics_page(),

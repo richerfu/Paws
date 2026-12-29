@@ -353,6 +353,7 @@ pub struct FieldProps {
     pub password: bool,
     pub clearable: bool,
     pub multiline: bool,
+    pub editor_height: Option<f32>,
     pub mono: bool,
     pub auto_focus: bool,
     pub keyboard_type: KeyboardType,
@@ -376,6 +377,7 @@ impl FieldProps {
             password: false,
             clearable: false,
             multiline: false,
+            editor_height: None,
             mono: false,
             auto_focus: false,
             keyboard_type: KeyboardType::Default,
@@ -392,7 +394,7 @@ pub fn text_field(props: FieldProps) -> AnyElement {
     let pw_visible = signal(false);
     let embedded = (control_field() - 6.0).max(20.0);
     let min_h = if props.multiline {
-        112.0
+        props.editor_height.unwrap_or(112.0)
     } else {
         control_field().max(20.0 * font_scale().max(1.0) + 18.0)
     };
