@@ -116,7 +116,9 @@ pub fn normalize_desktop_destination(page: Page) -> Page {
         Page::ProxyGroup => Page::Proxies,
         Page::DnsDiagnostics => Page::Traffic,
         Page::AdvancedDiagnostics => Page::Diagnostics,
-        p if p.is_settings_section() || matches!(p, Page::Privacy | Page::Overrides) => {
+        p if p.is_settings_section()
+            || matches!(p, Page::Privacy | Page::Mesh | Page::Overrides) =>
+        {
             Page::Settings
         }
         other => other,

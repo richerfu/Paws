@@ -35,8 +35,8 @@ struct Edit {
     section: Signal<String>,
     script: Signal<usize>,
     service: Signal<usize>,
-    importing: Signal<bool>,
-    snippet: Signal<String>,
+    discovered: Signal<Value>,
+    scanning: Signal<bool>,
     update: Signal<u64>,
     dirty: Signal<bool>,
     busy: Signal<&'static str>,
@@ -178,8 +178,7 @@ impl Edit {
                         self.dirty.set(false);
                         self.script.set(0);
                         self.service.set(0);
-                        self.importing.set(false);
-                        self.snippet.set(String::new());
+
                         self.preview.set(None);
                         self.rebuild();
                     }
@@ -744,14 +743,10 @@ impl Edit {
                     service["name"].as_str().unwrap_or_default()
                 ),
                 format!(
-                    "127.0.0.1:{} · {}\n{}",
-                    service["port"].as_str().unwrap_or_default(),
-                    if service["packetBridge"] == true {
-                        "TCP · UDP · Ping · Magic DNS"
-                    } else {
-                        "TCP"
-                    },
-                    service["cidrs"].as_str().unwrap_or_default()
+                    "{}\n{}\n{}",
+                    mesh::list(&service["cidrs"]),
+                    mesh::list(&service["domains"]),
+                    mesh::access(u, service)
                 ),
                 None,
                 true,
@@ -777,14 +772,8 @@ impl Edit {
                 ));
             }
         }
-        if v["mesh"]
-            .as_array()
-            .is_some_and(|services| services.iter().any(|s| s["packetBridge"] == true))
-        {
-            rows.push(hint_text(u.tr(
-                "系统 VPN 会先转发组网 UDP。下方的 REJECT 规则防止混合代理端口的 UDP 请求误走其他线路。",
-                "The VPN forwards mesh UDP before engine rules run. REJECT prevents mixed-port UDP requests from falling through to other routes.",
-            ),false));
+        if v["mesh"].as_array().is_some_and(|a| !a.is_empty()) {
+            rows.push(hint_text(u.tr("组网流量通过系统 VPN 进入 EasyTier。拒绝规则用于阻止混合代理端口回退。","The VPN delivers mesh traffic to EasyTier. Reject rules prevent fallback on the mixed port."),false));
         }
         let rules = list("firstRules");
         if !rules.is_empty() {
@@ -818,7 +807,7 @@ fn config_ready(ui: &AppContext) -> bool {
     !domains.observing() || domains.ready_for_command(&[DomainName::Config])
 }
 
-pub fn overrides_page() -> AnyElement {
+pub fn overrides_page(mesh_only: bool) -> AnyElement {
     let u = use_app();
     let layout = use_layout();
     let live = use_lifetime();
@@ -827,11 +816,15 @@ pub fn overrides_page() -> AnyElement {
         name: signal(String::new()),
         revision: signal(0),
         data: signal(Value::Null),
-        section: signal("network".to_string()),
+        section: signal(if mesh_only {
+            "mesh".into()
+        } else {
+            "network".into()
+        }),
         script: signal(0),
         service: signal(0),
-        importing: signal(false),
-        snippet: signal(String::new()),
+        discovered: signal(Value::Null),
+        scanning: signal(false),
         update: signal(0),
         dirty: signal(false),
         busy: signal(""),
@@ -864,6 +857,16 @@ pub fn overrides_page() -> AnyElement {
             untracked(|| edit.submit(init.clone(), lifetime.clone(), READ));
         }
     });
+    let discovery = u.clone();
+    let alive = live.clone();
+    effect(move || {
+        if edit.section.with(|s| s == "mesh")
+            && !is_empty.get()
+            && edit.discovered.with(Value::is_null)
+        {
+            untracked(|| edit.discover(discovery.clone(), alive.clone()));
+        }
+    });
     let header = u.clone();
     let tabs = dynamic(move || {
         let u = header.clone();
@@ -890,21 +893,25 @@ pub fn overrides_page() -> AnyElement {
                     .text_color(Palette::MUTED)
                     .number_of_lines(1),
             )
-            .child(segmented_tabs(
-                vec![
-                    TabOption::simple("network", u.tr("路由", "Routes")),
-                    TabOption::simple("dns", "DNS"),
-                    TabOption::simple("rules", u.tr("规则", "Rules")),
-                    TabOption::simple("scripts", u.tr("脚本", "Scripts")),
-                    TabOption::simple("mesh", u.tr("组网", "Mesh")),
-                ],
-                move || edit.section.get(),
-                move |s| edit.section.set(s),
-                Some("override-tab"),
-                false,
-                SegmentWidth::Full,
-                false,
-            ))
+            .child(if mesh_only {
+                view().into_element()
+            } else {
+                segmented_tabs(
+                    vec![
+                        TabOption::simple("network", u.tr("路由", "Routes")),
+                        TabOption::simple("dns", "DNS"),
+                        TabOption::simple("rules", u.tr("规则", "Rules")),
+                        TabOption::simple("scripts", u.tr("脚本", "Scripts")),
+                        TabOption::simple("mesh", u.tr("组网", "Mesh")),
+                    ],
+                    move || edit.section.get(),
+                    move |s| edit.section.set(s),
+                    Some("override-tab"),
+                    false,
+                    SegmentWidth::Full,
+                    false,
+                )
+            })
             .into_element()
     });
     let body_ui = u.clone();
@@ -982,7 +989,7 @@ pub fn overrides_page() -> AnyElement {
         let viewing = edit.preview.with(Option::is_some);
         let busy = edit.busy.get();
         let dirty = edit.dirty.get();
-        let parsing = edit.importing.get() && edit.section.with(|s| s == "mesh");
+
         let mut actions = vec![];
         if !is_empty.get() || (ready.get() && active.get().is_some()) {
             let read = ui.clone();
@@ -1052,7 +1059,7 @@ pub fn overrides_page() -> AnyElement {
                 }),
                 kind: ActionKind::Primary,
                 loading: busy == command,
-                disabled: parsing || !busy.is_empty() || !ready.get() || (viewing && !dirty),
+                disabled: !busy.is_empty() || !ready.get() || (viewing && !dirty),
                 on_press: Rc::new(move || edit.submit(send.clone(), alive.clone(), command)),
                 ..Default::default()
             }));
@@ -1111,19 +1118,21 @@ fn local_error(u: &AppContext, message: &str) -> String {
             ),
             ("Mesh requires rule", "请切换到规则模式后再启用组网。"),
             ("Mesh allows", "每份订阅最多添加 8 个组网服务。"),
+            ("Mesh requires 1", "每个网络需包含 1 到 128 个网段。"),
+            ("Invalid mesh", "网段或域名格式有误，请检查网络配置。"),
             (
-                "Mesh requires private",
-                "请填写私有 IPv4 网段，例如 10.42.0.0/24。",
+                "Invalid or duplicate EasyTier",
+                "网络无效或已添加，请重新授权或移除重复项。",
             ),
-            ("Mesh requires 1", "每项服务需填写 1 到 64 个网段。"),
-            ("Mesh port already", "端口与其他服务或 Paws 端口冲突。"),
-            ("Mesh port must", "请填写 1024 到 65535 之间的端口。"),
             (
-                "Mesh proxy name",
-                "组网节点与订阅中的节点重名，请修改端口。",
+                "Two networks claim",
+                "多个网络使用同一网段，请停用其中一个。",
             ),
-            ("Mesh service names", "请为每项服务填写不同的名称。"),
-            ("Mesh subnets", "组网网段重叠，请检查已启用的服务。"),
+            ("Select only one network", "只能为一个网络开启局域网发现。"),
+            (
+                "VPN routes including mesh",
+                "加上组网网段后，VPN 路由不能超过 256 条。",
+            ),
             ("Mesh conflicts", "组网网段与 VPN 地址重叠。"),
             ("Mesh subnet is", "VPN 路由未包含组网网段，请检查「路由」。"),
             (

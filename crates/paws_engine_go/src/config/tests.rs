@@ -123,6 +123,13 @@ fn dns_compiler_preserves_real_primary_fallback_policy_proxy_bootstrap_and_hosts
     assert_eq!(config["dns"]["strategy"], "ipv4_only");
     assert_eq!(config["route"]["default_domain_resolver"], "dns-proxy");
     assert_eq!(config["outbounds"][0]["domain_resolver"], "dns-proxy");
+    let direct = config["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["tag"] == "direct")
+        .unwrap();
+    assert_eq!(direct["domain_resolver"], "dns-paws");
     let main = server(&config, "dns-paws");
     assert_eq!(main["servers"].as_array().unwrap().len(), 2);
     let https = server(&config, main["servers"][1].as_str().unwrap());

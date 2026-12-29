@@ -47,6 +47,7 @@ function loadArkts(relativePath, overrides = {}, cache = new Map()) {
     ...overrides.globals,
     require(name) {
       if (Object.hasOwn(overrides, name)) return overrides[name];
+      if (name === '@kit.ArkUI') return { promptAction: { showToast() {} } };
       if (name === '@kit.FormKit') return { formBindingData: { createFormBindingData(v) { return v; } }, formProvider: { async updateForm() {} } };
       if (name === '@kit.CoreFileKit') return { fileIo: { statSync() { throw new Error('missing fixture journal'); }, openSync() { throw new Error('fixture filesystem unavailable'); } } };
       if (name === '@kit.BasicServicesKit') return { commonEventManager: {}, deviceInfo: { deviceType: overrides.deviceType ?? 'phone' } };
@@ -59,6 +60,31 @@ function loadArkts(relativePath, overrides = {}, cache = new Map()) {
   vm.runInNewContext(compiled.outputText, scope, { filename });
   return module.exports;
 }
+
+test('EasyTier grants accept only a valid explicit offer from the companion', async () => {
+  const writes = [];
+  const fileIo = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+    async open(name) { writes.push(name); return { fd: 8 }; },
+    async write(fd, data) { writes.push(data); },
+    async close() {},
+    async rename(from, to) { writes.push(to); }
+  };
+  const { acceptMeshOffer } = loadArkts('entry/src/main/ets/entryability/MeshOffer.ets', {
+    '@kit.CoreFileKit': { fileIo }, '@kit.AbilityKit': {}
+  });
+  const id = '1'.repeat(32);
+  const token = '2'.repeat(64);
+  const grant = '41000.' + token;
+  const offer = (caller, value) => acceptMeshOffer({ parameters: {
+    'ohos.aafwk.param.callerBundleName': caller, pawsMeshOffer: value
+  } }, '/private');
+  await offer('unknown', id + '.' + grant);
+  await offer('com.eazytier.eazytier', '../' + id + '.' + grant);
+  assert.deepEqual(writes, []);
+  await offer('com.eazytier.eazytier', id + '.' + grant);
+  assert.deepEqual(writes, ['/private/paws-link-' + id + '.tmp', grant, '/private/paws-link-' + id]);
+});
 
 function configModule() {
   return loadArkts('entry/src/main/ets/vpnability/VpnConfig.ets', { '@kit.AbilityKit': {} });

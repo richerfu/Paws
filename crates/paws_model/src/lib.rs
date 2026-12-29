@@ -8,7 +8,21 @@ pub const DEFAULT_CHINA_DNS_POLICY_MATCHER: &str = "geosite:cn";
 pub const DEFAULT_GLOBAL_DNS_POLICY_MATCHER: &str = "geosite:geolocation-!cn";
 pub const DEFAULT_MIXED_PORT: u16 = 7890;
 pub const DEFAULT_CONTROLLER_PORT: u16 = 9090;
-pub const MESH_PREFIX: &str = "PAWS-MESH-";
+
+/// The profile owns policy and the last approved destinations only.
+/// Pairing credentials never enter subscription storage, exports or previews.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct MeshService {
+    pub network_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub cidrs: Vec<String>,
+    pub domains: Vec<String>,
+    pub inbound: bool,
+    pub broadcast: bool,
+    pub exit_routes: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

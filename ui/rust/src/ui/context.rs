@@ -25,6 +25,7 @@ pub enum Page {
     Tools,
     Settings,
     Overrides,
+    Mesh,
     Appearance,
     Connections,
     Requests,
@@ -53,6 +54,7 @@ impl Page {
             Self::Tools => "tools",
             Self::Settings => "settings",
             Self::Overrides => "overrides",
+            Self::Mesh => "mesh",
             Self::Appearance => "appearance",
             Self::Connections => "connections",
             Self::Requests => "requests",
@@ -81,6 +83,7 @@ impl Page {
             Self::Tools => ("设置", "Settings"),
             Self::Settings => ("网络", "Network"),
             Self::Overrides => ("配置覆写", "Overrides"),
+            Self::Mesh => ("组网", "Mesh"),
             Self::Appearance => ("外观", "Appearance"),
             Self::Connections | Self::Requests => ("连接", "Connections"),
             Self::ActivityDetail => ("连接详情", "Connection details"),
@@ -123,7 +126,7 @@ pub fn parent_page(page: Page) -> Option<Page> {
         Page::DnsDiagnostics => Page::Traffic,
         Page::Proxies | Page::Editor | Page::ProfileDetail => Page::Profiles,
         Page::Privacy => Page::About,
-        Page::Overrides => Page::Settings,
+        Page::Overrides | Page::Mesh => Page::Settings,
         _ => Page::Tools,
     })
 }
@@ -140,6 +143,7 @@ pub fn page_measure(page: Page, wide: bool) -> f32 {
         | Page::ProxyGroup
         | Page::Traffic
         | Page::Converter
+        | Page::Mesh
         | Page::Diagnostics => 1120.0,
         Page::Requests
         | Page::Connections

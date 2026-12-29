@@ -644,27 +644,32 @@ impl CoreHandle {
         Ok((selected, plan.config()?, revision, controller))
     }
     fn mesh_bridge(&self, fd: i32) -> Result<Option<Arc<paws_vpn::MeshBridge>>, PawsError> {
-        let routes = {
+        let (root, services, options) = {
             let state = self.lock_state()?;
             let Some(active) = runtime_metadata::active_mesh(&state.profiles) else {
                 return Ok(None);
             };
-            active
-                .mesh
-                .iter()
-                .filter(|s| s.enabled && s.packet_bridge)
-                .map(|s| {
-                    Ok(paws_vpn::MeshRoute {
-                        port: s.port_number()?,
-                        networks: s.networks()?,
-                    })
-                })
-                .collect::<Result<Vec<_>, PawsError>>()?
+            (
+                state.profiles.root().to_owned(),
+                active.mesh.clone(),
+                state.profiles.active_vpn_options()?,
+            )
         };
-        if routes.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Arc::new(paws_vpn::MeshBridge::start(fd, routes)?)))
+        Ok(Some(Arc::new(paws_vpn::MeshBridge::start(
+            fd, root, services, options,
+        )?)))
+    }
+
+    pub async fn forget_mesh_network(&self, id: &str) -> Result<(), PawsError> {
+        let root = self.lock_state()?.profiles.root().to_owned();
+        paws_vpn::forget_mesh_network(&root, id)
+            .await
+            .map_err(|e| PawsError::Io(e.to_string()))
+    }
+
+    pub async fn mesh_networks(&self) -> Result<serde_json::Value, PawsError> {
+        let root = self.lock_state()?.profiles.root().to_owned();
+        Ok(paws_vpn::mesh_networks(&root).await)
     }
 
     pub async fn start_engine(

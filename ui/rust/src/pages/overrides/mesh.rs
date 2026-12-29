@@ -1,6 +1,63 @@
 use super::*;
 
+pub(super) fn list(value: &Value) -> String {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+pub(super) fn access(u: &AppContext, service: &Value) -> String {
+    let mut tags = vec![u.t("双向连接", "Two-way access")];
+    if service["inbound"] != true {
+        tags[0] = u.t("仅主动访问", "Outbound only")
+    }
+    if service["broadcast"] == true {
+        tags.push(u.t("局域网发现", "LAN discovery"))
+    }
+    let mut summary = tags.join(" · ");
+    if let Some(exit) = service["exitRoutes"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        summary.push_str(&format!(
+            "\n{}\n{}",
+            u.t("出口范围", "Exit destinations"),
+            exit
+        ));
+    }
+    summary
+}
+
 impl Edit {
+    pub(super) fn discover(self, ui: AppContext, live: Rc<Cell<bool>>) {
+        if self.scanning.get_untracked() {
+            return;
+        }
+        self.scanning.set(true);
+        let client = ui.client.clone();
+        client.spawn_task(async move {
+            let result = ui.client.send("settings.meshNetworks", json!({})).await;
+            if !live.get() {
+                return;
+            }
+            batch(|| {
+                self.scanning.set(false);
+                match result {
+                    Ok(v) if v.is_array() => self.discovered.set(v),
+                    _ => {
+                        self.discovered.set(json!([]));
+                        ui.client.push_notice(ui.tr(
+                            "无法读取组网状态，请重试",
+                            "Could not read network status. Try again.",
+                        ));
+                    }
+                }
+            });
+        });
+    }
     fn change_services(self, edit: impl FnOnce(&mut Vec<Value>) -> usize) {
         if !self.busy.get_untracked().is_empty() {
             return;
@@ -16,243 +73,324 @@ impl Edit {
             self.rebuild();
         });
     }
-
-    fn mesh_task(self, ui: AppContext, live: Rc<Cell<bool>>, test: Option<usize>) {
-        if !self.busy.get_untracked().is_empty() {
-            return;
-        }
-        self.error.set(String::new());
-        let (command, request) = if let Some(i) = test {
-            (
-                "settings.testMesh",
-                self.data
-                    .with_untracked(|d| d["options"]["mesh"][i].clone()),
-            )
-        } else {
-            (
-                "settings.importMesh",
-                json!({"text":self.snippet.get_untracked()}),
-            )
-        };
-        self.busy.set(command);
-        let client = ui.client.clone();
-        client.spawn_task(async move {
-            let result = ui.client.send(command, request).await;
-            if !live.get() {
-                return;
-            }
-            batch(|| {
-                self.busy.set("");
-                match result {
-                    Ok(v) if test.is_some() => {
-                        if v["available"] == true && v["packets"] == false {
-                            self.error.set(ui.tr("TCP 已连接。UDP 服务未响应，请检查 EasyTier 版本及本机端口。", "TCP is ready. Check the EasyTier version and port for UDP support."));
-                        } else if v["packets"] == true && v["available"] == true {
-                            ui.client.push_notice(ui.tr("本机 TCP 和 UDP 服务正常，尚未检测远端设备", "Local TCP and UDP are ready. Remote peers were not tested."));
-                        } else if v["available"] == true {
-                            ui.client.push_notice(ui.tr(
-                                "本机 SOCKS5 握手成功，尚未检测远端设备",
-                                "SOCKS5 responded locally. Remote devices were not tested.",
-                            ));
-                        } else {
-                            self.error.set(ui.tr(
-                                "本机 SOCKS5 未响应，请检查 EasyTier 连接和端口。",
-                                "Check the EasyTier connection and local SOCKS5 port.",
-                            ));
-                        }
-                    }
-                    Ok(v) if v["port"].is_string() && v["cidrs"].is_string() => {
-                        self.change_services(move |list| {
-                            list.push(v);
-                            list.len() - 1
-                        });
-                        self.snippet.set(String::new());
-                        self.importing.set(false);
-                        ui.client.push_notice(ui.tr(
-                            "已加入草稿，请核对网段后预览",
-                            "Added to draft. Review the subnets before applying.",
-                        ));
-                    }
-                    Ok(_) => self
-                        .error
-                        .set(ui.tr("无法识别组网服务", "Invalid mesh service")),
-                    Err(err) => self.error.set(err),
-                }
-            });
-        });
-    }
-
     pub(super) fn mesh(self, u: &AppContext, live: Rc<Cell<bool>>, wide: bool) -> AnyElement {
         let t = |a, b| u.t(a, b);
-        let names = self.data.with_untracked(|d| {
-            d["options"]["mesh"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| v["name"].as_str().unwrap_or_default().to_owned())
-                .collect::<Vec<_>>()
-        });
-        let count = names.len();
-        let i = self.service.get().min(count.saturating_sub(1));
-        if self.importing.get() {
-            let mut f = FieldProps::with_signal(u.tr("分流配置", "Routing snippet"), self.snippet);
-            f.id = Some("mesh-snippet".into());
-            f.multiline = true;
-            f.mono = true;
-            f.editor_height = Some(164.);
-            f.placeholder = Some(u.tr(
-                "在此粘贴 Clash YAML 或 sing-box JSON",
-                "Paste Clash YAML or sing-box JSON",
-            ));
-            f.on_change = Rc::new(move |v| self.snippet.set(v));
-            let import = u.clone();
-            return card(
-                Some(t("从 EasyTier 导入", "Import from EasyTier")),
-                Some(t(
-                    "在 EasyTier 开启 VPN 共存模式，连接后复制 Clash 或 sing-box 规则。只导入本机端口、名称和网段。",
-                    "Enable VPN coexistence in EasyTier. Connect and copy Clash or sing-box rules. Only the name, local port and subnets are imported.",
-                )),
-                None,
-                false,
-                vec![
-                    text_field(f),
-                    action_row(vec![
-                        action_button(ActionProps {
-                            id: Some("mesh-cancel".into()),
-                            label: u.tr("取消", "Cancel"),
-                            on_press: Rc::new(move || {
-                                self.importing.set(false);
-                                self.snippet.set(String::new());
-                                self.error.set(String::new());
-                            }),
-                            ..Default::default()
-                        }),
-                        action_button(ActionProps {
-                            id: Some("mesh-parse".into()),
-                            label: u.tr("识别配置", "Read snippet"),
-                            kind: ActionKind::Primary,
-                            on_press: Rc::new(move || {
-                                self.mesh_task(import.clone(), live.clone(), None)
-                            }),
-                            ..Default::default()
-                        }),
-                    ]),
-                ],
-            );
-        }
-        let alive = live.clone();
-        let clipboard_client = u.client.clone();
-        let mut list = vec![action_row(vec![
+        let saved = self
+            .data
+            .with_untracked(|d| d["options"]["mesh"].as_array().cloned().unwrap_or_default());
+        let scanned = self.discovered.get();
+        let rows = scanned.as_array().map(Vec::as_slice).unwrap_or_default();
+        let loading = self.scanning.get();
+        let refresh = u.clone();
+        let refresh_live = live.clone();
+        let mut networks = vec![action_row(vec![
             action_button(ActionProps {
-                id: Some("mesh-import".into()),
-                label: u.tr("从 EasyTier 导入", "Import from EasyTier"),
-                disabled: count >= 8,
-                on_press: Rc::new(move || {
-                    if !self.busy.get_untracked().is_empty() {
-                        return;
-                    }
-                    self.importing.set(true);
-                    let alive = alive.clone();
-                    let text = clipboard_text();
-                    let snippet = self.snippet;
-                    let importing = self.importing;
-                    clipboard_client.spawn_task(async move {
-                        let value = text.await;
-                        if alive.get()
-                            && importing.get_untracked()
-                            && snippet.with_untracked(String::is_empty)
-                            && value.len() <= 32768
-                            && (value.contains("proxies:") || value.contains("\"outbounds\""))
-                        {
-                            snippet.set(value);
-                        }
-                    });
-                }),
+                id: Some("mesh-open".into()),
+                label: u.tr("打开 EasyTier", "Open EasyTier"),
+                on_press: Rc::new(|| drop(open_url("paws://open-easytier"))),
                 ..Default::default()
             }),
             action_button(ActionProps {
-                id: Some("mesh-add".into()),
-                label: u.tr("手动添加", "Add manually"),
-                disabled: count >= 8,
+                id: Some("mesh-refresh".into()),
+                icon: Some(IconName::RotateCcw),
+                label: u.tr("刷新", "Refresh"),
+                loading,
+                disabled: loading,
+                on_press: Rc::new(move || self.discover(refresh.clone(), refresh_live.clone())),
+                ..Default::default()
+            }),
+        ])];
+        if rows.is_empty() && !loading {
+            networks.push(hint_text(u.tr("在 EasyTier 中启用 VPN 共存，连接网络后打开「连接详情」，点击「授权给 Paws」。返回后刷新列表。","Connect in EasyTier with VPN coexistence enabled. Open connection details, pair with Paws and refresh this list."),false));
+        }
+        for (index, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row["online"] != true)
+        {
+            let Some(id) = row["id"]
+                .as_str()
+                .filter(|id| id.len() == 32 && id.is_ascii())
+            else {
+                continue;
+            };
+            let name = saved
+                .iter()
+                .find(|s| s["networkId"] == id)
+                .and_then(|s| s["name"].as_str())
+                .unwrap_or(&id[..8]);
+            let ui = u.clone();
+            let alive = live.clone();
+            let id = id.to_owned();
+            networks.push(action_button(ActionProps {
+                id: Some(format!("mesh-forget-{index}")),
+                label: format!("{} · {name}", u.t("忘记离线授权", "Forget offline pairing")),
+                disabled: loading,
+                on_press: Rc::new(move || {
+                    let ui = ui.clone();
+                    let alive = alive.clone();
+                    let id = id.clone();
+                    let title = ui.tr("忘记此网络的本机授权？", "Forget this pairing?");
+                    let options = ConfirmationOptions {
+                        destructive: true,
+                        cancel_label: None,
+                        action_label: ui.tr("忘记", "Forget"),
+                        description: Some(ui.tr(
+                            "所有订阅都需要在 EasyTier 重新授权才能使用此网络。已保存的分流设置会保留。",
+                            "All profiles will need a new grant from EasyTier. Saved routing policies will remain in place.",
+                        )),
+                    };
+                    confirm_action(ui.clone(), title, options, move || {
+                        ui.client.clone().spawn_task(async move {
+                            let result = ui.client.send(
+                                "settings.forgetMeshNetwork",
+                                json!({"networkId": id}),
+                            ).await;
+                            if !alive.get() {
+                                return;
+                            }
+                            if result.is_err() {
+                                ui.client.push_notice(ui.tr(
+                                    "未能清除授权，请重试",
+                                    "Could not forget pairing. Try again.",
+                                ));
+                            }
+                            self.discover(ui, alive);
+                        });
+                    });
+                }),
+                ..Default::default()
+            }));
+        }
+        let mut found = 0;
+        for row in rows {
+            if saved.iter().any(|s| s["networkId"] == row["id"]) {
+                continue;
+            }
+            if row["online"] != true {
+                continue;
+            }
+            let item = row["service"].clone();
+            let ready = item["cidrs"].as_array().is_some_and(|a| !a.is_empty());
+            let addr = list(&item["cidrs"]);
+            networks.push(detail_row(
+                None,
+                item["name"].as_str().unwrap_or("EasyTier").to_string(),
+                if ready {
+                    addr
+                } else {
+                    u.tr("等待虚拟地址", "Waiting for an address")
+                },
+                None,
+                true,
+                true,
+            ));
+            networks.push(action_button(ActionProps {
+                id: Some(format!("mesh-add-{found}")),
+                label: u.tr("用于此订阅", "Add to profile"),
+                kind: ActionKind::Primary,
+                disabled: !ready || saved.len() >= 8,
                 on_press: Rc::new(move || {
                     self.change_services(|items| {
-                        let port = (10852..)
-                            .find(|p| {
-                                items.iter().all(|s| {
-                                    s["port"]
-                                        .as_str()
-                                        .and_then(|v| v.trim().parse::<u16>().ok())
-                                        != Some(*p)
-                                })
-                            })
-                            .unwrap();
-                        let name = (1..)
-                            .map(|n| {
-                                if n == 1 {
-                                    "EasyTier".to_string()
-                                } else {
-                                    format!("EasyTier {n}")
-                                }
-                            })
-                            .find(|name| items.iter().all(|s| s["name"] != **name))
-                            .unwrap();
-                        items.push(
-                            json!({"name":name,"port":port.to_string(),"enabled":true,"packetBridge":true,"cidrs":""}),
-                        );
+                        if let Some(idx) = items
+                            .iter()
+                            .position(|s| s["networkId"] == item["networkId"])
+                        {
+                            return idx;
+                        }
+                        items.push(item.clone());
                         items.len() - 1
                     })
                 }),
                 ..Default::default()
-            }),
-        ])];
-        if count > 0 {
-            let opts = names
-                .into_iter()
-                .enumerate()
-                .map(|(idx, n)| ChoiceOption::simple(idx.to_string(), format!("{}. {n}", idx + 1)))
-                .collect();
-            list.push(select_menu(
-                Some("mesh-service"),
-                t("当前服务", "Service"),
-                move || i.to_string(),
-                opts,
+            }));
+            found += 1;
+        }
+        if !loading && found == 0 && saved.is_empty() && !rows.is_empty() {
+            networks.push(hint_text(
+                u.tr(
+                    "已授权的网络没有响应，请检查连接或重新授权。",
+                    "Paired networks are offline. Check the connection or pair again.",
+                ),
                 false,
-                move |key| self.service.set(key.parse().unwrap_or_default()),
             ));
         }
-        list.push(hint_text(u.tr("仅在规则模式下使用。Paws 会让 EasyTier 自身绕过 VPN。组网断开后，目标流量不会切换到普通代理。","Requires rule mode. EasyTier bypasses the VPN. Mesh traffic has no fallback when disconnected."),false));
+        let i = self.service.get().min(saved.len().saturating_sub(1));
+        if saved.len() > 1 {
+            let choices = saved
+                .iter()
+                .enumerate()
+                .map(|(index, s)| {
+                    ChoiceOption::simple(
+                        index.to_string(),
+                        format!("{}. {}", index + 1, s["name"].as_str().unwrap_or("")),
+                    )
+                })
+                .collect();
+            networks.push(select_menu(
+                Some("mesh-service"),
+                t("已选网络", "Linked networks"),
+                move || i.to_string(),
+                choices,
+                false,
+                move |v| self.service.set(v.parse().unwrap_or_default()),
+            ));
+        }
         let left = card(
-            Some(t("组网共存", "Mesh networking")),
+            Some(t("EasyTier 网络", "EasyTier networks")),
             Some(t(
-                "让 Paws 管理 VPN，使用 EasyTier 访问指定内网。",
-                "Use EasyTier for selected subnets while Paws manages the VPN.",
+                "使用规则模式。网络断开时，组网请求不会转到普通代理。",
+                "Requires rule mode. Mesh destinations have no proxy fallback.",
             )),
             None,
             false,
-            list,
+            networks,
         );
-        if count == 0 {
+        let Some(service) = saved.get(i) else {
             return left;
-        }
+        };
+        let state = rows
+            .iter()
+            .find(|s| s["id"] == service["networkId"])
+            .unwrap_or(&Value::Null);
+        let online = state["online"] == true;
         let base = format!("/options/mesh/{i}");
-        let test = u.clone();
+        let mut fields = vec![
+            self.toggle(
+                "mesh-enabled",
+                &format!("{base}/enabled"),
+                t("启用此网络", "Enable network"),
+                None,
+            ),
+            detail_row(
+                None,
+                u.tr("连接状态", "Connection"),
+                if online {
+                    u.tr("已连接", "Connected")
+                } else {
+                    u.tr("离线或授权失效", "Offline or unpaired")
+                },
+                None,
+                false,
+                false,
+            ),
+        ];
+        if online {
+            let addr = ["v4", "v6"]
+                .iter()
+                .filter_map(|k| state[*k].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            fields.push(detail_row(
+                None,
+                u.tr("虚拟地址", "Virtual addresses"),
+                addr,
+                None,
+                true,
+                true,
+            ));
+            let fresh = state["service"].clone();
+            if state["portal"] == true || state["forwards"].as_u64().unwrap_or(0) > 0 {
+                let mut features = vec![];
+                if state["portal"] == true {
+                    features.push("WireGuard".to_string());
+                }
+                if let Some(count) = state["forwards"].as_u64().filter(|n| *n > 0) {
+                    features.push(format!("{} × {count}", t("端口转发", "Port forwards")));
+                }
+                fields.push(detail_row(
+                    None,
+                    u.tr("由 EasyTier 管理", "Managed by EasyTier"),
+                    features.join(" · "),
+                    None,
+                    true,
+                    true,
+                ));
+            }
+            if fresh["cidrs"].as_array().is_none_or(Vec::is_empty) {
+                fields.push(hint_text(
+                    u.tr(
+                        "正在等待可用网段，请稍后刷新。",
+                        "Waiting for a usable network. Refresh shortly.",
+                    ),
+                    false,
+                ));
+            } else if fresh["cidrs"] != service["cidrs"]
+                || fresh["domains"] != service["domains"]
+                || fresh["name"] != service["name"]
+            {
+                fields.push(hint_text(u.tr("网段或域名有变化。同步并应用后，系统 VPN 路由及离线保护范围将一起更新。","Routes or zones changed. Sync and apply to update system routes and offline protection."),false));
+                fields.push(action_button(ActionProps {
+                    id: Some("mesh-sync".into()),
+                    label: u.tr("同步网络配置", "Sync network"),
+                    on_press: Rc::new(move || {
+                        self.change_services(|items| {
+                            for k in ["name", "cidrs", "domains"] {
+                                items[i][k] = fresh[k].clone();
+                            }
+                            i
+                        })
+                    }),
+                    ..Default::default()
+                }));
+            }
+        }
+        fields.push(detail_row(
+            None,
+            u.tr("组网网段", "Subnets"),
+            list(&service["cidrs"]),
+            None,
+            true,
+            true,
+        ));
+        fields.push(detail_row(
+            None,
+            u.tr("域名区域", "DNS zones"),
+            list(&service["domains"]),
+            None,
+            true,
+            true,
+        ));
+        fields.push(self.toggle("mesh-inbound",&format!("{base}/inbound"),t("允许节点访问本机","Allow incoming connections"),Some(t("允许组网节点主动访问本机监听的服务。仅对可信网络开启。","Allow peers to initiate connections to local services. Use only on trusted networks."))));
+        if state["broadcast"] == true || service["broadcast"] == true {
+            fields.push(self.toggle(
+                "mesh-broadcast",
+                &format!("{base}/broadcast"),
+                t("局域网发现", "LAN discovery"),
+                Some(t(
+                    "转发广播、mDNS 和 SSDP。仅可选择一个网络。",
+                    "Relay broadcast, mDNS and SSDP on one network.",
+                )),
+            ));
+        }
+        if state["exit"] == true
+            || service["exitRoutes"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        {
+            fields.push(self.input(
+                "mesh-exits",
+                &format!("{base}/exitRoutes"),
+                t("出口节点目标网段", "Exit destinations"),
+                t(
+                    "每行一个 CIDR，留空不分流",
+                    "One CIDR per line. Leave blank to disable.",
+                ),
+                3,
+            ));
+            fields.push(hint_text(u.tr("指定网段将优先使用 EasyTier 出口，覆盖订阅规则。0.0.0.0/0 包含全部 IPv4 目的地址。","Exit destinations take priority over profile rules. 0.0.0.0/0 includes all IPv4 destinations."),false));
+        }
         let del = u.clone();
-        let test_button = action_button(ActionProps {
-            id: Some("mesh-test".into()),
-            label: u.tr("检测本机服务", "Test listener"),
-            on_press: Rc::new(move || self.mesh_task(test.clone(), live.clone(), Some(i))),
-            ..Default::default()
-        });
-        let remove_button = action_button(ActionProps {
+        fields.push(action_button(ActionProps {
             id: Some("mesh-remove".into()),
-            label: u.tr("移除", "Remove"),
+            label: u.tr("从订阅移除", "Remove from profile"),
             icon: Some(IconName::Trash2),
             on_press: Rc::new(move || {
                 confirm_action(
                     del.clone(),
                     del.tr(
-                        "从本订阅移除组网服务？",
-                        "Remove this service from the profile?",
+                        "从本订阅移除组网？",
+                        "Remove this network from the profile?",
                     ),
                     ConfirmationOptions {
                         action_label: del.tr("移除", "Remove"),
@@ -266,41 +404,76 @@ impl Edit {
                             i
                         })
                     },
-                )
+                );
             }),
             ..Default::default()
-        });
-        let fields = vec![
-            self.toggle("mesh-enabled", &format!("{base}/enabled"), t("启用此服务", "Enable service"), None),
-            self.toggle("mesh-packets", &format!("{base}/packetBridge"), t("UDP、Ping 与 Magic DNS", "UDP, ping and Magic DNS"), Some(t("需要新版鸿蒙 EasyTier。通过系统 VPN 访问节点名.et.net，旧版请关闭此项。", "Requires the latest HarmonyOS EasyTier. Use node.et.net over the system VPN. Turn off for older versions."))),
-            self.input("mesh-name", &format!("{base}/name"), t("名称", "Name"), "EasyTier", 1),
-            self.input("mesh-port", &format!("{base}/port"), t("本机端口 · 127.0.0.1", "Port · 127.0.0.1"), "10852", 1),
-            self.input("mesh-cidrs", &format!("{base}/cidrs"), t("组网网段 · 每行一个", "Subnets · one per line"), "10.42.0.0/24", 3),
-            hint_text(u.tr(
-                "仅填写需要访问的私有 IPv4 网段。与当前局域网重叠时，组网优先。",
-                "Enter only required private IPv4 subnets. Mesh rules take precedence over LAN routes.",
-            ), false),
-            action_row(vec![test_button, remove_button]),
-        ];
+        }));
         let right = card(
-            Some(t("本机服务", "Local service")),
+            Some(service["name"].as_str().unwrap_or("EasyTier")),
             None,
             None,
             false,
             fields,
         );
+        let mut details = view().gap(px(spacing::SECTION)).child(right);
+        if online {
+            let mut peers = vec![];
+            for peer in state["peers"].as_array().into_iter().flatten() {
+                let kind = if peer["hops"] == 1 {
+                    t("直连", "Direct")
+                } else {
+                    t("中继", "Relay")
+                };
+                let desc = format!(
+                    "{} · {} ms\n{}\n↑ {} KB  ↓ {} KB",
+                    kind,
+                    peer["latency"].as_u64().unwrap_or_default(),
+                    ["v4", "v6"]
+                        .iter()
+                        .filter_map(|k| peer[*k].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    peer["tx"].as_u64().unwrap_or_default() / 1024,
+                    peer["rx"].as_u64().unwrap_or_default() / 1024
+                );
+                peers.push(detail_row(
+                    None,
+                    peer["name"].as_str().unwrap_or("—").to_string(),
+                    desc,
+                    None,
+                    true,
+                    true,
+                ));
+            }
+            if peers.is_empty() {
+                peers.push(hint_text(
+                    u.tr("暂无其他在线节点", "No other peers online"),
+                    false,
+                ));
+            }
+            details = details.child(card(
+                Some(t("在线节点", "Online peers")),
+                Some(t(
+                    "延迟和累计流量来自 EasyTier，刷新可更新。",
+                    "Refresh for the latest EasyTier latency and traffic totals.",
+                )),
+                None,
+                false,
+                peers,
+            ));
+        }
         if wide {
             view()
                 .flex_row()
                 .gap(px(spacing::SECTION))
                 .child(view().min_w_0().flex_1().child(left))
-                .child(view().min_w_0().flex_1().child(right))
+                .child(details.min_w_0().flex_1())
                 .into_element()
         } else {
             view()
                 .gap(px(spacing::SECTION))
                 .child(left)
-                .child(right)
+                .child(details)
                 .into_element()
         }
     }

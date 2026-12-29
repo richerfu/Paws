@@ -88,8 +88,7 @@ impl CoreHandle {
             }
         }
         state.route_hints = route_hints;
-        let mut groups = preview.metadata.proxy_groups;
-        runtime_metadata::hide_mesh_outbounds(&state.profiles, &mut groups);
+        let groups = preview.metadata.proxy_groups;
         state.proxy_groups = groups;
         state.providers = preview.metadata.providers;
         state.engine_observation = Default::default();
@@ -235,19 +234,16 @@ mod tests {
             let mut draft = state.profiles.override_draft(&id).unwrap();
             draft.options.mesh.push(paws_profile::MeshService {
                 name: "LAN".into(),
-                packet_bridge: false,
-                port: "10852".into(),
+                network_id: "a".repeat(32),
                 enabled: true,
-                cidrs: "10.42.0.0/24".into(),
+                cidrs: vec!["10.42.0.0/24".into()],
+                ..Default::default()
             });
             state.profiles.save_overrides(&id, draft).unwrap();
         }
         core.commit_profile_preview(plan(&core, &id, None))
             .await
             .unwrap();
-        assert!(core.check_user_proxy("PAWS-MESH-10852").is_err());
-        assert!(core.check_user_proxy("user").is_ok());
-        assert!(core.check_user_proxy("PAWS-MESH-10853").is_ok());
         {
             let state = core.lock_state().unwrap();
             let all = state

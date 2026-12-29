@@ -1495,14 +1495,10 @@ fn profile_override_tabs_preserve_pending_inputs_and_require_preview_and_confirm
         app.press("id:override-script-add").unwrap();
         app.press("id:override-script-up").unwrap();
         app.press("id:override-tab-mesh").unwrap();
-        app.press("id:mesh-import").unwrap();
-        app.wait_for("id:mesh-snippet").unwrap();
-        app.press("id:mesh-cancel").unwrap();
-        app.press("id:mesh-add").unwrap();
-        app.wait_for("id:mesh-port").unwrap();
-        app.press("id:mesh-packets").unwrap();
-        app.press("id:mesh-packets").unwrap();
-        app.type_text("id:mesh-cidrs", "10.42.0.0/24").unwrap();
+        app.wait_for("id:mesh-add-0").unwrap();
+        app.press("id:mesh-add-0").unwrap();
+        app.wait_for("id:mesh-enabled").unwrap();
+        app.press("id:mesh-inbound").unwrap();
         app.press("id:override-tab-network").unwrap();
         app.wait_for("id:override-routes").unwrap();
         app.press("id:override-preview").unwrap();
@@ -1516,9 +1512,9 @@ fn profile_override_tabs_preserve_pending_inputs_and_require_preview_and_confirm
         assert_eq!(d["options"]["network"]["routes"], "10.0.0.0/8");
         assert_eq!(d["options"]["dns"]["fakeIpFilter"], "*.example.test");
         assert_eq!(d["options"]["dns"]["mode"], "fake-ip");
-        assert_eq!(d["options"]["mesh"][0]["port"], "10852");
-        assert_eq!(d["options"]["mesh"][0]["packetBridge"], true);
-        assert_eq!(d["options"]["mesh"][0]["cidrs"], "10.42.0.0/24");
+        assert_eq!(d["options"]["mesh"][0]["name"], "Lab");
+        assert_eq!(d["options"]["mesh"][0]["inbound"], true);
+        assert_eq!(d["options"]["mesh"][0]["cidrs"][0], "10.42.0.0/24");
         assert_eq!(d["options"]["scripts"][0]["enabled"], false);
         assert_eq!(d["options"]["scripts"][1]["enabled"], true);
         assert!(
@@ -1616,4 +1612,58 @@ fn override_editor_waits_for_updated_config_and_keeps_edits_during_refresh() {
             .count(),
         1
     );
+}
+
+#[test]
+fn standalone_mesh_keeps_access_restricted_until_the_user_opts_in() {
+    for device in ["phone", "pad", "desktop"] {
+        let host = MockHost::new();
+        let mut app = match device {
+            "phone" => start_phone(&host, "zh-CN"),
+            "pad" => start_tablet(&host, "zh-CN"),
+            _ => start_desktop(&host, "zh-CN"),
+        };
+        let (settings, mesh) = if device == "phone" {
+            ("id:nav-tools", "id:tool-mesh")
+        } else {
+            ("id:desktop-nav-settings", "id:network-mesh")
+        };
+        app.wait_for(settings).unwrap();
+        app.press(settings).unwrap();
+        app.wait_for(mesh).unwrap();
+        app.press(mesh).unwrap();
+        app.wait_for("id:mesh-add-0").unwrap();
+        app.on_dialog(|_| DialogAnswer::Press("忘记".to_owned()));
+        app.press("id:mesh-forget-1").unwrap();
+        app.wait(Duration::from_millis(60)).unwrap();
+        let forget = host
+            .commands()
+            .into_iter()
+            .find(|r| r.command == "settings.forgetMeshNetwork")
+            .unwrap();
+        assert_eq!(forget.payload["networkId"], "b".repeat(32));
+        app.press("id:mesh-add-0").unwrap();
+        app.wait_for("id:mesh-enabled").unwrap();
+        app.press("id:mesh-refresh").unwrap();
+        app.wait_for("id:mesh-inbound").unwrap();
+        app.press("id:override-preview").unwrap();
+        app.wait_for("id:override-preview-result").unwrap();
+        let commands = host.commands();
+        let preview = commands
+            .iter()
+            .find(|r| r.command == "settings.previewOverrides")
+            .unwrap();
+        let networks = preview.payload["draft"]["options"]["mesh"]
+            .as_array()
+            .unwrap();
+        assert_eq!(networks.len(), 1);
+        assert_eq!(networks[0]["inbound"], false);
+        assert_eq!(networks[0]["broadcast"], false);
+        assert_eq!(networks[0]["exitRoutes"], "");
+        assert!(
+            !commands
+                .iter()
+                .any(|r| r.command == "settings.applyOverrides")
+        );
+    }
 }

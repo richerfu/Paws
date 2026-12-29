@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 mod mesh;
 mod script;
-pub use mesh::MeshService;
+pub use paws_model::MeshService;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -359,19 +359,6 @@ impl ProfileOverrides {
             script::apply(&self.scripts, root, name)?;
         }
         mesh::inject(root, &self.mesh)
-    }
-
-    /// Match only the loopback outbounds injected for this subscription.
-    pub fn is_mesh_outbound(&self, name: &str) -> bool {
-        let Some(port) = name
-            .strip_prefix(paws_model::MESH_PREFIX)
-            .and_then(|s| s.parse::<u16>().ok())
-        else {
-            return false;
-        };
-        self.mesh
-            .iter()
-            .any(|s| s.enabled && s.port_number().ok() == Some(port))
     }
 
     pub fn mesh_enabled(&self) -> bool {

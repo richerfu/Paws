@@ -22,7 +22,7 @@ use tokio::time::{Duration, Instant};
 
 mod dns;
 mod mesh;
-pub use mesh::{probe_mesh, MeshBridge, MeshRoute};
+pub use mesh::{forget_mesh_network, mesh_networks, MeshBridge};
 mod netstack;
 mod packet;
 

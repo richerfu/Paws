@@ -14,7 +14,7 @@ use paws_model::{
     TrafficHistoryPoint, TrafficSnapshot, VpnEngine, VpnLifecycle, VpnOptions,
 };
 use paws_profile::{normalize_profile_content, ProfileCheckpoint, ProfileStore};
-pub use paws_vpn::probe_mesh;
+
 use paws_vpn::{TunSession, TunStats, VpnLifecycle as NativeVpnLifecycle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -5141,23 +5141,11 @@ impl CoreHandle {
         Ok(())
     }
 
-    fn check_user_proxy(&self, name: &str) -> Result<(), PawsError> {
-        let state = self.lock_state()?;
-        if runtime_metadata::active_mesh(&state.profiles).is_some_and(|o| o.is_mesh_outbound(name))
-        {
-            return Err(PawsError::Core(
-                "Mesh service is not a selectable proxy".into(),
-            ));
-        }
-        Ok(())
-    }
-
     pub async fn select_proxy_via_controller(
         &self,
         group_name: &str,
         proxy_name: &str,
     ) -> Result<(), PawsError> {
-        self.check_user_proxy(proxy_name)?;
         if let Some(target) = self.runtime_management()? {
             return self
                 .select_managed_proxy(group_name, proxy_name, target)
@@ -5230,7 +5218,6 @@ impl CoreHandle {
         url: Option<&str>,
         timeout_ms: Option<u64>,
     ) -> Result<u16, PawsError> {
-        self.check_user_proxy(proxy_name)?;
         if let Some(engine::ManagementTarget {
             attempt,
             revision,
@@ -5330,7 +5317,6 @@ impl CoreHandle {
         payload: &str,
         timeout_ms: Option<u64>,
     ) -> Result<String, PawsError> {
-        self.check_user_proxy(proxy_name)?;
         if let Some(engine::ManagementTarget {
             attempt,
             revision,
@@ -5400,7 +5386,6 @@ impl CoreHandle {
         url: Option<&str>,
         timeout_ms: Option<u64>,
     ) -> Result<u16, PawsError> {
-        self.check_user_proxy(proxy_name)?;
         if self.runtime_management()?.is_some() {
             return self.test_proxy_delay(proxy_name, url, timeout_ms).await;
         }
