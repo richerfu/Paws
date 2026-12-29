@@ -322,8 +322,8 @@ fn toast_card(
         cleanup(move || h.cancel());
     }
 
-    let surface_bg = AdaptiveColor::rgb(0xffffff, 0x252830);
-    let hairline_border = AdaptiveColor::new(rgba(0x10131914), rgba(0xffffff1c));
+    let surface_bg = Palette::TOAST;
+    let hairline_border = Palette::toast_border();
 
     let badge = view()
         .w(px(22.0))
@@ -400,15 +400,13 @@ fn toast_card(
 
     if desktop {
         let c_btn = center;
-        let dismiss_btn = view()
+        let dismiss_btn = nsh_base::button()
             .test_id(&format!("dismiss-toast-{id}"))
-            .role(AccessibilityRole::Button)
-            .label(dismiss_label.to_owned())
+            .accessibility_label(dismiss_label.to_owned())
             .focus_visible(focus_ring)
-            .hover(|s| s.bg(Palette::SOFT))
+            .hover(|s| s.bg(Palette::hover()))
             .active(|s| s.bg(Palette::SOFT))
-            .w(px(22.0))
-            .h(px(22.0))
+            .size(px(super::tokens::control_small()))
             .flex_shrink_0()
             .items_center()
             .justify_center()

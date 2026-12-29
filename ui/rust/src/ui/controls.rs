@@ -14,7 +14,7 @@ use super::tokens::{
     Palette, control_box, control_compact, control_field, control_height, control_icon,
     control_large, control_menu_radius, control_menu_row, control_row, control_row_padding,
     control_segment, control_segment_small, control_select, control_small, font_note, font_sm,
-    font_xs, hit_slop, motion, pointer, radius_card, radius_control, radius_lg, radius_md,
+    font_xs, hit_slop, motion, pointer, radius, radius_card, radius_control, radius_lg, radius_md,
     radius_sm, spacing, use_wide_popover,
 };
 
@@ -57,20 +57,35 @@ impl Default for ActionProps {
 }
 
 pub fn action_button(props: ActionProps) -> AnyElement {
+    let large =
+        !props.small && props.fill && matches!(props.kind, ActionKind::Primary | ActionKind::Stop);
     let min_h = if props.small {
         control_small()
-    } else if props.kind == ActionKind::Primary && props.fill {
+    } else if large {
         control_large()
     } else {
         control_height()
     };
-    let fg = match props.kind {
+    let kind = if props.kind == ActionKind::Primary && props.disabled && !props.loading {
+        ActionKind::Secondary
+    } else {
+        props.kind
+    };
+    let fg = match kind {
         ActionKind::Primary => Palette::PRIMARY_TEXT,
         ActionKind::Stop => Palette::ON_STOP,
         ActionKind::Secondary | ActionKind::Ghost => Palette::TEXT,
     };
     let disabled = props.disabled || props.loading;
-    let icon_sz = if props.small { 14.0 } else { 15.0 };
+    let icon_sz = if large {
+        if pointer() { 15.0 } else { 18.0 }
+    } else if props.small {
+        if pointer() { 12.0 } else { 14.0 }
+    } else if pointer() {
+        14.0
+    } else {
+        16.0
+    };
 
     let mut btn = button()
         .accessibility_label(props.label.clone())
@@ -107,21 +122,21 @@ pub fn action_button(props: ActionProps) -> AnyElement {
     if props.fill {
         btn = btn.flex_1().min_w_0();
     }
-    if disabled {
+    if disabled && !props.loading {
         btn = btn.opacity(0.5);
     }
 
-    match props.kind {
+    match kind {
         ActionKind::Primary => {
             btn = apply_finish(btn, FinishKind::Accent);
             if !disabled {
                 let is_dark = dark();
                 btn = btn
                     .hover(move |s| {
-                        s.bg(Palette::BRAND_FILL)
+                        s.bg(Palette::BRAND_HOVER)
                             .shadow(finish_shadows(FinishKind::Accent, is_dark))
                     })
-                    .active(move |s| s.opacity(0.88));
+                    .active(|s| s.bg(Palette::BRAND_PRESSED));
             }
         }
         ActionKind::Stop => {
@@ -267,17 +282,14 @@ pub fn icon_button(props: IconBtnProps) -> AnyElement {
             .hover(|s| s.bg(Palette::hover()))
             .active(|s| s.bg(Palette::SOFT));
     }
-    if disabled {
+    if disabled && !props.loading {
         btn = btn.opacity(0.45);
     }
+    let icon_size = if pointer() { 15.0 } else { 18.0 };
     let inner = if props.loading {
-        spinner_view(16.0, Palette::MUTED)
+        spinner_view(icon_size, Palette::TEXT)
     } else {
-        icon(
-            props.icon,
-            if props.large { 18.0 } else { 17.0 },
-            Palette::TEXT,
-        )
+        icon(props.icon, icon_size, Palette::TEXT)
     };
     btn.child(inner).into_element()
 }
@@ -775,7 +787,7 @@ pub fn radio_mark(selected: bool) -> AnyElement {
     let mut ring = view()
         .w(px(sz))
         .h(px(sz))
-        .rounded(px(9999.0))
+        .rounded(px(radius::FULL))
         .border_1()
         .items_center()
         .justify_center()
@@ -794,7 +806,7 @@ pub fn radio_mark(selected: bool) -> AnyElement {
             view()
                 .w(px(inner_sz))
                 .h(px(inner_sz))
-                .rounded(px(9999.0))
+                .rounded(px(radius::FULL))
                 .bg(Palette::PRIMARY_TEXT),
         );
     }
@@ -873,7 +885,7 @@ pub fn radio_group(
             .disabled(opt_dis)
             .w_full()
             .min_w_0()
-            .min_h(px(if pointer() { 40.0 } else { control_row() }))
+            .min_h(px(control_row()))
             .px(px(spacing::MD))
             .py(px(if pointer() {
                 control_row_padding() - 1.0
@@ -966,7 +978,7 @@ pub fn choice_tile(
                 s.bg(Palette::RAISED_PRESSED)
                     .shadow(finish_shadows(FinishKind::Pressed, is_dark))
             });
-    } else {
+    } else if !loading {
         tile = tile.opacity(0.5);
     }
     if let Some(tid) = id {
@@ -1121,11 +1133,7 @@ pub fn segmented_tabs(
                         .line_height(px(16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .tabular_nums()
-                        .text_color(if active {
-                            Palette::MUTED
-                        } else {
-                            Palette::FAINT
-                        }),
+                        .text_color(Palette::MUTED),
                 );
             }
             row
@@ -1278,10 +1286,7 @@ pub fn dialog_modal(props: DialogProps) -> AnyElement {
                 .right(px(0.0))
                 .bottom(px(0.0))
                 .left(px(0.0))
-                .bg(AdaptiveColor::new(
-                    rgb(0x000000).to_hsla().opacity(0.32),
-                    rgb(0x000000).to_hsla().opacity(0.55),
-                ))
+                .bg(Palette::scrim())
                 .on_press(move || on_close_backdrop()),
         )
         .child(card_box)
@@ -1369,7 +1374,7 @@ pub fn sheet_with_footer(props: DialogProps) -> AnyElement {
             view()
                 .w(px(36.0))
                 .h(px(4.0))
-                .rounded(px(9999.0))
+                .rounded(px(radius::FULL))
                 .bg(Palette::BORDER)
                 .self_center(),
         )
@@ -1427,10 +1432,7 @@ pub fn sheet_with_footer(props: DialogProps) -> AnyElement {
                         .right(px(0.0))
                         .bottom(px(0.0))
                         .left(px(0.0))
-                        .bg(AdaptiveColor::new(
-                            rgb(0x000000).to_hsla().opacity(0.32),
-                            rgb(0x000000).to_hsla().opacity(0.55),
-                        ))
+                        .bg(Palette::scrim())
                         .on_press(move || on_bg()),
                 )
                 .child(sheet)
@@ -1538,13 +1540,13 @@ pub fn object_menu(
     let anchor_pop = anchor;
     let in_popover = use_wide_popover() || is_desktop();
     let row_h = control_menu_row();
+    let trigger_size = if small_trigger { 28.0 } else { control_icon() };
 
     let mut trigger = button()
         .element_ref(&anchor)
         .accessibility_label(title_str.clone())
-        .hit_slop(EdgeInsets::all(px(hit_slop(control_icon()))))
-        .w(px(if small_trigger { 28.0 } else { control_icon() }))
-        .h(px(if small_trigger { 28.0 } else { control_icon() }))
+        .hit_slop(EdgeInsets::all(px(hit_slop(trigger_size))))
+        .size(px(trigger_size))
         .items_center()
         .justify_center()
         .rounded(px(radius_control()))
@@ -1669,6 +1671,7 @@ pub fn select_menu(
     disabled: bool,
     on_change: impl Fn(String) + 'static,
 ) -> AnyElement {
+    let disabled = disabled || options.is_empty();
     let lbl = label.into();
     let open = signal(false);
     let _ov = OverlayGuard::bind(move || open.get());
@@ -1687,7 +1690,15 @@ pub fn select_menu(
             .iter()
             .find(|o| o.value == cur)
             .map(|o| o.label.clone())
-            .unwrap_or(cur);
+            .unwrap_or_else(|| {
+                if cur.is_empty() {
+                    try_use_app()
+                        .map(|u| u.tr("请选择", "Choose an option"))
+                        .unwrap_or_else(|| "Choose an option".to_owned())
+                } else {
+                    cur
+                }
+            });
         text(display)
             .flex_1()
             .min_w_0()
@@ -1717,6 +1728,7 @@ pub fn select_menu(
         .focus_visible(focus_ring)
         .on_press(move || open.set(true))
         .child(trig_label)
+        .style_when(move || open.get(), |s| s.border_color(Palette::RING))
         .child(icon(IconName::ChevronDown, 15.0, Palette::MUTED));
 
     if !disabled {
@@ -1907,7 +1919,10 @@ pub fn compact_picker(
                 .text_color(Palette::TEXT)
         }))
         .child(icon(IconName::ChevronDown, 13.0, Palette::MUTED));
-    trigger = apply_finish(trigger, FinishKind::Raised);
+    trigger = apply_finish(trigger, FinishKind::Raised).style_when(
+        move || open.get(),
+        |s| s.border_color(Palette::RING).bg(Palette::SELECTED_CONTROL),
+    );
     if let Some(tid) = id {
         trigger = trigger.test_id(tid);
     }

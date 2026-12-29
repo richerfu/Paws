@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -23,7 +24,8 @@ use crate::ui::surface::{
     list_surface, separator, well,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, font_note, font_sm, radius, radius_card, spacing, status_colors,
+    Palette, StatusTone, font_note, font_sm, font_xs, radius, radius_card, radius_sm, spacing,
+    status_colors,
 };
 
 #[derive(Clone, PartialEq)]
@@ -697,7 +699,7 @@ pub fn logs_page() -> AnyElement {
                             text("·")
                                 .text_size(px(font_note()))
                                 .line_height(px(18.0))
-                                .text_color(Palette::FAINT),
+                                .text_color(Palette::MUTED),
                         )
                         .child(
                             text(move || format!("{} {files_suffix}", archive_count_memo.get()))
@@ -884,10 +886,10 @@ pub fn logs_page() -> AnyElement {
                             Palette::TEXT
                         };
 
-                        let btn_row = view()
-                            .role(AccessibilityRole::Button)
+                        let btn_row = nsh_base::button()
+                            .focus_visible(focus_ring)
                             .test_id(&format!("log-{}", row.timestamp))
-                            .label(meta_str)
+                            .accessibility_label(meta_str)
                             .flex_1()
                             .min_w_0()
                             .px(px(14.0))
@@ -912,7 +914,7 @@ pub fn logs_page() -> AnyElement {
                             })
                             .child(
                                 text(time_short)
-                                    .text_size(px(12.0))
+                                    .text_size(px(font_xs()))
                                     .line_height(px(18.0))
                                     .font_family("monospace")
                                     .tabular_nums()
@@ -922,11 +924,11 @@ pub fn logs_page() -> AnyElement {
                                 view()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(radius_sm()))
                                     .bg(badge_bg)
                                     .child(
                                         text(lvl_short)
-                                            .text_size(px(11.0))
+                                            .text_size(px(font_xs()))
                                             .line_height(px(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(badge_fg),
@@ -1038,18 +1040,23 @@ pub fn logs_page() -> AnyElement {
                     let u = ui_pill.clone();
                     let suffix = u.tr("条新日志 ↓", "new ↓");
                     let te_fn = to_end_btn.clone();
-                    let pill = view()
-                        .role(AccessibilityRole::Button)
+                    let pill = nsh_base::button()
+                        .focus_visible(focus_ring)
                         .test_id("logs-jump-bottom")
-                        .label(u.tr("跳到底部查看新日志", "Scroll to latest logs"))
+                        .accessibility_label(u.tr("跳到底部查看新日志", "Scroll to latest logs"))
                         .px(px(14.0))
                         .py(px(8.0))
                         .rounded(px(radius::FULL))
                         .bg(Palette::BRAND_FILL)
+                        .min_h(px(crate::ui::tokens::control_height()))
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(Palette::BRAND_HOVER))
+                        .active(|s| s.bg(Palette::BRAND_PRESSED))
                         .on_press(move || te_fn())
                         .child(
                             text(move || format!("{} {suffix}", unseen_count.get()))
-                                .text_size(px(12.0))
+                                .text_size(px(font_xs()))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Palette::PRIMARY_TEXT),
                         );

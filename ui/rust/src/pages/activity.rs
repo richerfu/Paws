@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use std::rc::Rc;
 
 use nsh_core::element::Reactive;
@@ -967,10 +968,10 @@ fn activity_page(history: bool) -> AnyElement {
                     let sel_press = sel_main.clone();
                     let row_press = row.clone();
 
-                    let mut main_btn = view()
-                        .role(AccessibilityRole::Button)
+                    let mut main_btn = nsh_base::button()
+                        .focus_visible(focus_ring)
                         .test_id(&format!("activity-row-{mode}-{}", row.id))
-                        .label(host.clone())
+                        .accessibility_label(host.clone())
                         .flex_1()
                         .min_w_0()
                         .px(px(14.0))

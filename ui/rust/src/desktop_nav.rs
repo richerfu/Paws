@@ -7,7 +7,7 @@ use crate::layout::WorkspaceLayout;
 use crate::ui::context::Page;
 use crate::ui::icons::{IconName, icon_with_stroke};
 use crate::ui::surface::focus_ring;
-use crate::ui::tokens::{Palette, chrome, font_xs, radius_sm, spacing};
+use crate::ui::tokens::{Palette, chrome, font_xs, radius, radius_control, radius_sm, spacing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
@@ -162,7 +162,7 @@ fn nav_tooltip(label: &str, keybinding: &str) -> AnyElement {
     if is_desktop() {
         bubble = bubble.child(
             text(key_label(keybinding))
-                .text_size(px(11.0))
+                .text_size(px(font_xs()))
                 .tabular_nums()
                 .text_color(Palette::MUTED),
         );
@@ -312,7 +312,7 @@ pub fn desktop_navigation(
             .h(px(if desktop { 30.0 } else { 44.0 }))
             .items_center()
             .justify_center()
-            .rounded(px(8.0))
+            .rounded(px(radius_control()))
             .border_curve(BorderCurve::Continuous)
             .focus_visible(focus_ring)
             .hover(|s| s.bg(Palette::hover()))
@@ -363,7 +363,7 @@ pub fn desktop_navigation(
                 .pl(px(9.0))
                 .pt(px(4.0))
                 .pb(px(3.0))
-                .text_size(px(12.0))
+                .text_size(px(font_xs()))
                 .line_height(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(Palette::MUTED)
@@ -445,7 +445,7 @@ pub fn desktop_navigation(
                             .min_w_0()
                             .max_w(px(88.0))
                             .number_of_lines(1)
-                            .text_size(px(12.0))
+                            .text_size(px(font_xs()))
                             .line_height(px(16.0))
                             .tabular_nums()
                             .text_color(Palette::MUTED)
@@ -469,7 +469,7 @@ pub fn desktop_navigation(
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .child(view().w(px(7.0)).h(px(7.0)).rounded(px(9999.0)).bg(
+                            .child(view().w(px(7.0)).h(px(7.0)).rounded(px(radius::FULL)).bg(
                                 if is_conn {
                                     Palette::SUCCESS
                                 } else {
@@ -481,7 +481,7 @@ pub fn desktop_navigation(
                                     .flex_shrink(1.0)
                                     .min_w_0()
                                     .number_of_lines(1)
-                                    .text_size(px(12.0))
+                                    .text_size(px(font_xs()))
                                     .line_height(px(16.0))
                                     .text_color(Palette::MUTED),
                             ),

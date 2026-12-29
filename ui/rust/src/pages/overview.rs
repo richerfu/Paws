@@ -27,8 +27,8 @@ use crate::ui::surface::{
     section_header, section_header_reactive, soft_icon_badge, speed_grid_reactive,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, color_with_alpha, control_row, font_note, font_sm, font_xs, pointer,
-    radius_card, spacing, status_colors,
+    Palette, StatusTone, color_with_alpha, control_row, font_note, font_sm, font_xl, font_xs,
+    pointer, radius, radius_card, radius_lg, spacing, status_colors,
 };
 
 use super::proxies::summary_policy_groups;
@@ -277,14 +277,11 @@ pub fn dashboard_page() -> AnyElement {
                         view()
                             .w(px(18.0))
                             .h(px(18.0))
-                            .rounded(px(9.0))
+                            .rounded(px(radius::FULL))
                             .bg(if vs == ConnectionState::Protected {
                                 Palette::success_fill()
                             } else {
-                                AdaptiveColor::new(
-                                    hsla(0.0, 0.0, 0.0, 0.0),
-                                    hsla(0.0, 0.0, 0.0, 0.0),
-                                )
+                                AdaptiveColor::TRANSPARENT
                             })
                             .items_center()
                             .justify_center()
@@ -292,7 +289,7 @@ pub fn dashboard_page() -> AnyElement {
                                 view()
                                     .w(px(10.0))
                                     .h(px(10.0))
-                                    .rounded(px(5.0))
+                                    .rounded(px(radius::FULL))
                                     .bg(dot_color),
                             )
                             .into_element()
@@ -322,7 +319,7 @@ pub fn dashboard_page() -> AnyElement {
                         };
                         text(status_label)
                             .test_id("vpn-status")
-                            .text_size(px(20.0))
+                            .text_size(px(font_xl()))
                             .line_height(px(26.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if vs == ConnectionState::Failed {
@@ -429,58 +426,53 @@ pub fn dashboard_page() -> AnyElement {
                     })
                 };
 
-                // Hero CTA buttons — tracks ONLY Status/Config/vpn_operation/pending, NEVER Traffic or now_sig.
+                // Only a change to the actual action should replace its native spinner.
+                let cta_state = computed({
+                    let c = u.client.clone();
+                    move || {
+                        let state = vpn_state_memo.get();
+                        let unconfirmed = c.vpn_unconfirmed().is_some();
+                        let running = c.with_status(|st| st.is_some_and(|s| s.vpn_running));
+                        let has_profile =
+                            c.with_config(|cfg| cfg.is_some_and(|x| x.active_profile.is_some()));
+                        let unavailable = unconfirmed || (!running && c.pending() > 0);
+                        (state, running, has_profile, unconfirmed, unavailable)
+                    }
+                });
                 let cta_el = {
                     let u_cta = u.clone();
                     dynamic(move || {
-                        let vs = vpn_state_memo.get();
-                        let unconfirmed = u_cta.client.vpn_unconfirmed().is_some();
-                        let vpn_running = u_cta
-                            .client
-                            .with_status(|st| st.is_some_and(|s| s.vpn_running));
-                        let has_profile = u_cta
-                            .client
-                            .with_config(|c| c.is_some_and(|x| x.active_profile.is_some()));
-                        let is_connecting = vs == ConnectionState::Connecting;
-                        let is_stopping = vs == ConnectionState::Stopping;
-                        let unavailable = unconfirmed
-                            || u_cta.client.vpn_operation() == Some(crate::model::VpnAction::Stop)
-                            || (!vpn_running
-                                && !is_connecting
-                                && (!has_profile || u_cta.client.pending() > 0));
-
+                        let (vs, vpn_running, has_profile, unconfirmed, unavailable) =
+                            cta_state.get();
                         let mut cta_col = view().gap(px(spacing::SM));
                         if has_profile {
                             let c_tog = u_cta.client.clone();
-                            let cmd = if vpn_running || is_connecting {
-                                "vpn.stop"
-                            } else {
-                                "vpn.start"
+                            let (label, stop, loading) = match vs {
+                                ConnectionState::Connecting => {
+                                    (u_cta.tr("正在连接", "Connecting"), false, true)
+                                }
+                                ConnectionState::Stopping => {
+                                    (u_cta.tr("正在断开", "Disconnecting"), true, true)
+                                }
+                                _ if vpn_running => (u_cta.tr("停止", "Stop"), true, false),
+                                _ => (u_cta.tr("连接", "Connect"), false, false),
                             };
-                            let is_stop_style = vpn_running || is_connecting || is_stopping;
+                            let cmd = if stop { "vpn.stop" } else { "vpn.start" };
                             cta_col = cta_col.child(action_button(ActionProps {
                                 id: Some("home-connection-action".to_owned()),
-                                label: if is_stopping {
-                                    u_cta.tr("正在停止", "Stopping")
-                                } else if vpn_running || is_connecting {
-                                    u_cta.tr("停止", "Stop")
+                                label,
+                                icon: Some(if stop {
+                                    IconName::Stop
                                 } else {
-                                    u_cta.tr("连接", "Connect")
-                                },
-                                icon: if is_connecting || is_stopping {
-                                    None
-                                } else if vpn_running {
-                                    Some(IconName::Stop)
-                                } else {
-                                    Some(IconName::Power)
-                                },
-                                kind: if is_stop_style {
+                                    IconName::Power
+                                }),
+                                kind: if stop {
                                     ActionKind::Stop
                                 } else {
                                     ActionKind::Primary
                                 },
                                 fill: true,
-                                loading: is_connecting || is_stopping,
+                                loading,
                                 disabled: unavailable,
                                 on_press: Rc::new(move || {
                                     let c = c_tog.clone();
@@ -647,10 +639,10 @@ pub fn dashboard_page() -> AnyElement {
 
                         let desktop = is_desktop();
                         let u_nav_prox = u_node.clone();
-                        let mut node_row = view()
-                            .role(AccessibilityRole::Button)
+                        let mut node_row = nsh_base::button()
+                            .focus_visible(focus_ring)
                             .test_id("all-proxies")
-                            .label(u_node.tr("代理节点", "Proxy nodes"))
+                            .accessibility_label(u_node.tr("代理节点", "Proxy nodes"))
                             .min_h(px(control_row()))
                             .px(px(if desktop { 14.0 } else { 16.0 }))
                             .py(px(if desktop { 6.0 } else { 8.0 }))
@@ -952,10 +944,16 @@ fn legend_item_reactive(color: AdaptiveColor, label: impl Fn() -> String + 'stat
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(color))
+        .child(
+            view()
+                .w(px(8.0))
+                .h(px(8.0))
+                .rounded(px(radius::FULL))
+                .bg(color),
+        )
         .child(
             text(label)
-                .text_size(px(12.0))
+                .text_size(px(font_xs()))
                 .line_height(px(18.0))
                 .tabular_nums()
                 .text_color(Palette::MUTED),
@@ -1427,7 +1425,7 @@ fn throughput_metric_tile_reactive(
         .min_w_0()
         .p(px(12.0))
         .gap(px(4.0))
-        .rounded(px(12.0))
+        .rounded(px(radius_lg()))
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::INSET)
         .child(
@@ -1452,7 +1450,7 @@ fn throughput_metric_tile_reactive(
                 .child(
                     text(total_fn)
                         .number_of_lines(1)
-                        .text_size(px(11.5))
+                        .text_size(px(font_xs()))
                         .line_height(px(15.0))
                         .tabular_nums()
                         .text_color(Palette::MUTED),
@@ -1460,10 +1458,10 @@ fn throughput_metric_tile_reactive(
                 .child(
                     text(peak_fn)
                         .number_of_lines(1)
-                        .text_size(px(11.5))
+                        .text_size(px(font_xs()))
                         .line_height(px(15.0))
                         .tabular_nums()
-                        .text_color(Palette::FAINT),
+                        .text_color(Palette::MUTED),
                 ),
         )
         .into_element()
@@ -1519,7 +1517,7 @@ fn traffic_nav_row_reactive(
                         .child(
                             text(subtitle)
                                 .number_of_lines(1)
-                                .text_size(px(12.0))
+                                .text_size(px(font_xs()))
                                 .line_height(px(16.0))
                                 .tabular_nums()
                                 .text_color(Palette::MUTED),
@@ -1539,7 +1537,7 @@ fn traffic_nav_row_reactive(
                         .flex_shrink(1.0)
                         .min_w_0()
                         .number_of_lines(1)
-                        .text_size(px(12.5))
+                        .text_size(px(font_xs()))
                         .line_height(px(17.0))
                         .tabular_nums()
                         .text_color(Palette::MUTED),
@@ -1745,7 +1743,7 @@ pub fn traffic_page() -> AnyElement {
                         format!("{session_prefix} {}", bytes_u64(total))
                     })
                     .number_of_lines(1)
-                    .text_size(px(12.5))
+                    .text_size(px(font_xs()))
                     .line_height(px(18.0))
                     .tabular_nums()
                     .text_color(Palette::MUTED)
@@ -1920,9 +1918,9 @@ pub fn traffic_page() -> AnyElement {
                         move || peaks_memo.with(|p| p.2),
                         move || {
                             text(waiting_lbl.clone())
-                                .text_size(px(11.5))
+                                .text_size(px(font_xs()))
                                 .line_height(px(16.0))
-                                .text_color(Palette::FAINT)
+                                .text_color(Palette::MUTED)
                         },
                     ));
 
@@ -1935,7 +1933,7 @@ pub fn traffic_page() -> AnyElement {
                     .border_curve(BorderCurve::Continuous)
                     .bg(Palette::PANEL)
                     .border_1()
-                    .border_color(AdaptiveColor::new(rgba(0x10131912), rgba(0xffffff16)))
+                    .border_color(Palette::BORDER)
                     .child(hero_header)
                     .child(tiles_wrap)
                     .child(chart_box)

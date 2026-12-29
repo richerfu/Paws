@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,11 +27,11 @@ use crate::ui::manual_rule::{ManualRuleContext, manual_rule_dialog};
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{
     FinishKind, apply_finish, badge, card, code_block, detail_row, empty_state, hint_text,
-    icon_tile, spinner_view,
+    icon_tile, icon_tile_with, spinner_view,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, control_height, font_note, font_section, font_sm, radius_card, radius_lg,
-    radius_sm,
+    Palette, StatusTone, control_height, font_note, font_section, font_sm, font_xs, radius_card,
+    radius_lg, radius_sm,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -426,10 +427,10 @@ fn rule_row_view(
         menu_open,
     );
 
-    let main_btn = view()
-        .role(AccessibilityRole::Button)
+    let main_btn = nsh_base::button()
+        .focus_visible(focus_ring)
         .test_id(&format!("rule-details-{}", rule.id))
-        .label(ui.tr("查看完整规则", "View complete rule"))
+        .accessibility_label(ui.tr("查看完整规则", "View complete rule"))
         .flex_1()
         .min_w_0()
         .min_h(px(control_height()))
@@ -455,7 +456,7 @@ fn rule_row_view(
                     rule.source.as_str()
                 }
             ))
-            .text_size(px(12.0))
+            .text_size(px(font_xs()))
             .line_height(px(18.0))
             .text_color(Palette::MUTED),
         );
@@ -476,7 +477,7 @@ fn rule_row_view(
             text(format!("{}", rule.order + 1))
                 .w(px(28.0))
                 .tabular_nums()
-                .text_size(px(12.0))
+                .text_size(px(font_xs()))
                 .text_color(if rule.enabled {
                     Palette::TEXT
                 } else {
@@ -601,14 +602,14 @@ fn provider_card_view(
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::PANEL)
         .child(if refreshing || checking {
-            spinner_view(18.0, Palette::MUTED)
+            icon_tile_with(|size| spinner_view(size, Palette::MUTED))
         } else {
             icon_tile(IconName::Layers, false, Some(Palette::MUTED))
         })
         .child(
-            view()
-                .role(AccessibilityRole::Button)
-                .label(provider.name.clone())
+            nsh_base::button()
+                .focus_visible(focus_ring)
+                .accessibility_label(provider.name.clone())
                 .flex_1()
                 .min_w_0()
                 .min_h(px(control_height()))
@@ -634,7 +635,7 @@ fn provider_card_view(
                         provider.vehicle_type.as_deref().unwrap_or("—"),
                         state_txt
                     ))
-                    .text_size(px(12.0))
+                    .text_size(px(font_xs()))
                     .line_height(px(18.0))
                     .number_of_lines(1)
                     .text_color(if has_err {
@@ -1292,9 +1293,9 @@ pub fn resources_page() -> AnyElement {
                                     .into_element(),
                                 ResourceVirtualRow::GeoRow(file) => {
                                     let f_tap = file.clone();
-                                    let mut f_card = view()
-                                        .role(AccessibilityRole::Button)
-                                        .label(file.name.clone())
+                                    let mut f_card = nsh_base::button()
+                                        .focus_visible(focus_ring)
+                                        .accessibility_label(file.name.clone())
                                         .min_h(px(68.0))
                                         .pl(px(14.0))
                                         .pr(px(12.0))
@@ -1537,6 +1538,7 @@ pub fn resources_page() -> AnyElement {
                                         id: Some("save-rule-order".to_owned()),
                                         label: u_d.tr("保存顺序", "Save order"),
                                         kind: ActionKind::Primary,
+                                        icon: Some(IconName::Save),
                                         loading: u_d.client.is_pending("rules.reorder"),
                                         disabled: order_conflict || busy_now,
                                         on_press: save_o.clone(),
@@ -1793,6 +1795,7 @@ pub fn resources_page() -> AnyElement {
                 action_button(ActionProps {
                     label: u_lbtn.tr("查询", "Look up"),
                     kind: ActionKind::Primary,
+                    icon: Some(IconName::Search),
                     loading: l_busy,
                     disabled: l_busy || empty || !has_prof,
                     on_press: rl_fn.clone(),
@@ -1910,7 +1913,7 @@ pub fn resources_page() -> AnyElement {
                                     .child(
                                         text(mem.name.clone())
                                             .number_of_lines(1)
-                                            .text_size(px(12.0))
+                                            .text_size(px(font_xs()))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(Palette::TEXT),
                                     )

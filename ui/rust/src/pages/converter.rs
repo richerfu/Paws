@@ -475,6 +475,7 @@ pub fn converter_page() -> AnyElement {
                                         id: None,
                                         label: u_init.tr("重新读取", "Retry"),
                                         kind: ActionKind::Secondary,
+                                        icon: Some(IconName::RefreshCw),
                                         loading: is_loading,
                                         disabled: is_loading,
                                         on_press: Rc::new(move || {

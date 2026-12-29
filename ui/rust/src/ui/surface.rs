@@ -7,7 +7,7 @@ use super::context::try_use_app;
 use super::icons::{IconName, icon};
 use super::tokens::{
     Palette, StatusTone, control_row, control_row_padding, font_note, font_section, font_sm,
-    font_xs, pointer, radius_card, radius_lg, radius_md, radius_sm, spacing, status_colors,
+    font_xs, pointer, radius, radius_card, radius_lg, radius_md, radius_sm, spacing, status_colors,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +50,8 @@ fn sh(ox: f32, oy: f32, blur: f32, spread: f32, hex: u32, alpha: f32, inset: boo
 
 pub fn finish_shadows(kind: FinishKind, is_dark: bool) -> Vec<BoxShadow> {
     match (kind, is_dark) {
-        (FinishKind::Card | FinishKind::Field, true) => Vec::new(),
-        (FinishKind::Card | FinishKind::Field, false) => {
+        (FinishKind::Card, _) | (FinishKind::Field, true) => Vec::new(),
+        (FinishKind::Field, false) => {
             vec![sh(0.0, 1.0, 2.0, 0.0, 0x000000, 0.04, false)]
         }
         (FinishKind::Inset, true) => vec![sh(0.0, 1.0, 1.0, 0.0, 0x000000, 0.2, true)],
@@ -189,7 +189,7 @@ pub fn apply_finish_style(s: StyleRefinement, kind: FinishKind, is_dark: bool) -
         FinishKind::Stop => s.bg(Palette::STOP_FILL),
         FinishKind::StopHover => s.bg(Palette::STOP_HOVER),
         FinishKind::StopPressed => s.bg(Palette::STOP_PRESSED),
-        FinishKind::On => s.bg(AdaptiveColor::rgb(0xffffff, 0x4b4f57)),
+        FinishKind::On => s.bg(Palette::SELECTED_CONTROL),
         FinishKind::Menu => s.bg(Palette::POPOVER),
         _ => s,
     }
@@ -205,6 +205,8 @@ pub fn apply_finish<E: Styled>(mut el: E, kind: FinishKind) -> E {
 
 pub fn focus_ring(s: StyleRefinement) -> StyleRefinement {
     s.border_color(Palette::RING)
+        .outline(px(3.0))
+        .outline_color(Palette::ring_halo())
 }
 
 pub fn section_header(
@@ -288,22 +290,27 @@ pub fn section_header_reactive(
 }
 
 pub fn icon_tile(name: IconName, selected: bool, tint: Option<AdaptiveColor>) -> AnyElement {
-    let sz = if pointer() { 28.0 } else { 32.0 };
-    let icon_sz = if pointer() { 15.0 } else { 17.0 };
     let col = tint.unwrap_or(if selected {
         Palette::ACCENT
     } else {
         Palette::TEXT
     });
+    icon_tile_with(move |size| icon(name, size, col))
+}
+
+pub fn icon_tile_with(content: impl FnOnce(f32) -> AnyElement) -> AnyElement {
+    let sz = if pointer() { 28.0 } else { 32.0 };
+    let icon_sz = if pointer() { 15.0 } else { 17.0 };
     let mut box_el = view()
         .w(px(sz))
         .h(px(sz))
-        .rounded(px(if pointer() { 7.0 } else { radius_md() }))
+        .flex_shrink_0()
+        .rounded(px(radius_md()))
         .border_curve(BorderCurve::Continuous)
         .border_1()
         .items_center()
         .justify_center()
-        .child(icon(name, icon_sz, col));
+        .child(content(icon_sz));
     box_el = apply_finish(box_el, FinishKind::Raised);
     box_el.into_element()
 }
@@ -352,7 +359,7 @@ pub fn grouped_inset_surface(
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::PANEL)
         .border_1()
-        .border_color(AdaptiveColor::new(rgba(0x10131912), rgba(0xffffff16)))
+        .border_color(Palette::BORDER)
         .children(children);
     el = apply_finish(el, FinishKind::Card);
     if let Some(id) = test_id {
@@ -470,9 +477,11 @@ pub fn list_row(props: ListRowProps) -> AnyElement {
     };
 
     if let Some(cb) = props.on_press {
-        let mut row = apply_base(view())
-            .role(AccessibilityRole::Button)
-            .label(props.title)
+        let mut row = nsh_base::button()
+            .w_full()
+            .min_w_0()
+            .child(apply_base(view()))
+            .accessibility_label(props.title)
             .disabled(props.disabled)
             .focus_visible(focus_ring)
             .on_press(cb);
@@ -508,11 +517,11 @@ pub fn meter_bar(id: &str, label: String, percent: f32) -> AnyElement {
         .track_style(|s| {
             s.w_full()
                 .h(px(6.0))
-                .rounded(px(3.0))
+                .rounded(px(radius::FULL))
                 .overflow_hidden()
                 .bg(Palette::TRACK)
         })
-        .indicator_style(|s| s.h_full().rounded(px(3.0)).bg(Palette::ACCENT))
+        .indicator_style(|s| s.h_full().rounded(px(radius::FULL)).bg(Palette::ACCENT))
         .into_element()
 }
 
@@ -732,7 +741,7 @@ pub fn badge(
         .child(
             text(label_str)
                 .number_of_lines(1)
-                .text_size(px(12.0))
+                .text_size(px(font_xs()))
                 .line_height(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg),
@@ -756,7 +765,7 @@ pub fn or_rule(label: impl Into<String>) -> AnyElement {
                 .text_size(px(font_xs()))
                 .line_height(px(16.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(Palette::FAINT),
+                .text_color(Palette::MUTED),
         )
         .child(view().flex_1().h(px(1.0)).bg(Palette::LINE))
         .into_element()
@@ -956,11 +965,14 @@ pub fn spinner_view(size: f32, col: AdaptiveColor) -> AnyElement {
         .map(|u| u.tr("正在加载", "Loading"))
         .unwrap_or_else(|| "Loading".to_owned());
     view()
-        .w(px(size))
-        .h(px(size))
+        .size(px(size))
+        .flex_shrink_0()
         .items_center()
         .justify_center()
         .label(a11y)
+        .when(!reduce_motion(), |v| {
+            v.animation(super::tokens::motion::SPINNER)
+        })
         .child(icon(IconName::LoaderCircle, size, col))
         .into_element()
 }

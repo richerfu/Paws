@@ -31,7 +31,9 @@ use crate::ui::notifications::{
 };
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{FinishKind, alert_banner, apply_finish, focus_ring, loading_view};
-use crate::ui::tokens::{Palette, StatusTone, chrome, radius_card, spacing};
+use crate::ui::tokens::{
+    Palette, StatusTone, chrome, font_xs, radius_card, radius_control, spacing,
+};
 use crate::yaml_highlight::register_yaml_language;
 
 #[derive(Clone, PartialEq)]
@@ -687,9 +689,10 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                     .items_center()
                     .gap(px(4.0))
                     .pr(px(8.0))
-                    .rounded(px(8.0))
+                    .rounded(px(radius_control()))
                     .focus_visible(focus_ring)
                     .hover(|s| s.bg(Palette::hover()))
+                    .active(|s| s.bg(Palette::SOFT))
                     .on_press(move || u_b.back())
                     .child(icon(IconName::ArrowLeft, 18.0, Palette::ACCENT));
                 if !is_desktop() && available >= 280.0 && !back_title.is_empty() {
@@ -816,6 +819,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                         label: ui_v.tr("确认状态", "Confirm operation"),
                         kind: ActionKind::Secondary,
                         small: true,
+                        icon: Some(IconName::CircleCheck),
                         loading: ui_v.client.is_pending("vpn.confirm"),
                         disabled: ui_v.client.pending() > 0,
                         on_press: Rc::new(move || {
@@ -1128,7 +1132,7 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                     view()
                                         .w(px(34.0))
                                         .h(px(26.0))
-                                        .rounded(px(11.0))
+                                        .rounded(px(radius_control()))
                                         .bg(if selected {
                                             Palette::accent_fill()
                                         } else {
@@ -1149,21 +1153,29 @@ pub fn paws_app_with_client(client: CoreClient) -> AnyElement {
                                         )),
                                 )
                                 .child(
-                                    text(ui_dyn.tr(zh, en))
-                                        .number_of_lines(1)
-                                        .max_w(percentage(1.0))
-                                        .text_size(px(11.0))
-                                        .line_height(px(14.0))
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
+                                    text(
+                                        if p == Page::Profiles
+                                            && window().width.0 < 440.0 * font_scale().max(1.0)
+                                        {
+                                            ui_dyn.tr(zh, "Profiles")
                                         } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if selected {
-                                            Palette::TEXT
-                                        } else {
-                                            Palette::MUTED
-                                        }),
+                                            ui_dyn.tr(zh, en)
+                                        },
+                                    )
+                                    .number_of_lines(1)
+                                    .max_w(percentage(1.0))
+                                    .text_size(px(font_xs()))
+                                    .line_height(px(14.0))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if selected {
+                                        Palette::TEXT
+                                    } else {
+                                        Palette::MUTED
+                                    }),
                                 )
                                 .into_element()
                         })

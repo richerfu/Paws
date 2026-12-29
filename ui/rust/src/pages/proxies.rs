@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -25,8 +26,8 @@ use crate::ui::surface::{
     section_header, spinner_view,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, control_box, control_row, font_note, font_sm, radius_card, radius_md,
-    spacing, status_colors,
+    Palette, StatusTone, control_box, control_row, font_note, font_sm, font_xs, radius_card,
+    radius_md, spacing, status_colors,
 };
 
 struct ProxiesViewState {
@@ -162,29 +163,12 @@ fn latency_tone(proxy: &Proxy) -> StatusTone {
 }
 
 fn selection_mark(selected: bool, selectable: bool, nested_group: bool, busy: bool) -> AnyElement {
-    let show_spinner = signal(false);
-    let timer_holder: Rc<std::cell::RefCell<Option<Spawned<()>>>> =
-        Rc::new(std::cell::RefCell::new(None));
-    {
-        let th = timer_holder.clone();
-        effect(move || {
-            if let Some(prev) = th.borrow_mut().take() {
-                prev.cancel();
-            }
-            if !busy {
-                show_spinner.set(false);
-                return;
-            }
-            let h = set_timeout(Duration::from_millis(180), move || {
-                show_spinner.set(true);
-            });
-            *th.borrow_mut() = Some(h);
-        });
-    }
-    cleanup(move || {
-        if let Some(prev) = timer_holder.borrow_mut().take() {
-            prev.cancel();
-        }
+    // Only the pending target needs the anti-flicker delay.
+    let show_spinner = busy.then(|| {
+        let visible = signal(false);
+        let timer = set_timeout(Duration::from_millis(180), move || visible.set(true));
+        cleanup(move || timer.cancel());
+        visible
     });
 
     let icon_sz = if is_desktop() { 15.0 } else { 17.0 };
@@ -195,7 +179,7 @@ fn selection_mark(selected: bool, selectable: bool, nested_group: bool, busy: bo
         .justify_center()
         .flex_shrink_0()
         .child(dynamic(move || {
-            if show_spinner.get() {
+            if show_spinner.is_some_and(|visible| visible.get()) {
                 spinner_view(icon_sz, Palette::ACCENT)
             } else if selectable && !nested_group {
                 radio_mark(selected)
@@ -297,10 +281,10 @@ pub fn summary_policy_groups() -> AnyElement {
             let count_num = group.member_count.unwrap_or(members.len());
             let g_name_click = group.name.clone();
 
-            let mut hdr_row = view()
-                .role(AccessibilityRole::Button)
+            let mut hdr_row = nsh_base::button()
+                .focus_visible(focus_ring)
                 .test_id(&format!("summary-group-{}", group.name))
-                .label(group.name.clone())
+                .accessibility_label(group.name.clone())
                 .min_h(px(52.0))
                 .px(px(14.0))
                 .py(px(10.0))
@@ -310,7 +294,7 @@ pub fn summary_policy_groups() -> AnyElement {
                 .bg(if is_open {
                     Palette::INSET
                 } else {
-                    AdaptiveColor::new(hsla(0.0, 0.0, 0.0, 0.0), hsla(0.0, 0.0, 0.0, 0.0))
+                    AdaptiveColor::TRANSPARENT
                 })
                 .hover(|s| s.bg(Palette::hover()))
                 .active(|s| s.bg(Palette::SOFT))
@@ -452,15 +436,15 @@ pub fn summary_policy_groups() -> AnyElement {
                             "—".to_owned()
                         };
                         let delay_col = if proxy.delay_ms.is_none() && !is_timeout(proxy) {
-                            Palette::FAINT
+                            Palette::MUTED
                         } else {
                             status_colors(latency_tone(proxy)).text
                         };
 
-                        let mut mem_row = view()
-                            .role(AccessibilityRole::Button)
+                        let mut mem_row = nsh_base::button()
+                            .focus_visible(focus_ring)
                             .test_id(&format!("summary-select-proxy-{}", proxy.name))
-                            .label(if pinned {
+                            .accessibility_label(if pinned {
                                 u.tr("恢复自动选择", "Use automatic selection")
                             } else {
                                 proxy.name.clone()
@@ -565,21 +549,21 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                 .child(
                     text(ui_dyn.tr("节点", "Node"))
                         .flex_1()
-                        .text_size(px(11.0))
+                        .text_size(px(font_xs()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Palette::MUTED),
                 )
                 .child(
                     text(ui_dyn.tr("协议", "Protocol"))
                         .w(px(96.0))
-                        .text_size(px(11.0))
+                        .text_size(px(font_xs()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Palette::MUTED),
                 )
                 .child(
                     view().w(px(88.0)).items_end().child(
                         text(ui_dyn.tr("延迟", "Latency"))
-                            .text_size(px(11.0))
+                            .text_size(px(font_xs()))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Palette::MUTED),
                     ),
@@ -726,7 +710,7 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                     uc.tr("未测试", "Not tested")
                 };
                 let delay_col = if proxy.delay_ms.is_none() && !is_timeout(&proxy) {
-                    Palette::FAINT
+                    Palette::MUTED
                 } else {
                     status_colors(latency_tone(&proxy)).text
                 };
@@ -736,16 +720,16 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                 let pn = proxy.name.clone();
                 let can_tap = !disabled && pending_g.is_none();
 
-                let mut row_btn = view()
-                    .role(AccessibilityRole::Button)
+                let mut row_btn = nsh_base::button()
+                    .focus_visible(focus_ring)
                     .test_id(&format!("select-proxy-{}", proxy.name))
-                    .label(if pinned {
+                    .accessibility_label(if pinned {
                         uc.tr("恢复自动选择", "Use automatic selection")
                     } else {
                         proxy.name.clone()
                     })
                     .disabled(!can_tap)
-                    .h(px(48.0))
+                    .min_h(px(48.0))
                     .px(px(spacing::MD))
                     .border_b_1()
                     .border_color(Palette::LINE)
@@ -806,7 +790,7 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                             }
                         ))
                         .number_of_lines(1)
-                        .text_size(px(12.0))
+                        .text_size(px(font_xs()))
                         .line_height(px(16.0))
                         .text_color(Palette::MUTED),
                     );
@@ -825,7 +809,7 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                         ))
                         .w(px(96.0))
                         .number_of_lines(1)
-                        .text_size(px(12.0))
+                        .text_size(px(font_xs()))
                         .line_height(px(16.0))
                         .text_color(Palette::MUTED),
                     );
@@ -837,7 +821,7 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                 }
                 right_meta = right_meta.child(
                     text(delay_str)
-                        .text_size(px(12.0))
+                        .text_size(px(font_xs()))
                         .line_height(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .tabular_nums()
@@ -852,16 +836,18 @@ fn proxy_members_list(ui: AppContext, group_name: String, query: Signal<String>)
                         } else {
                             String::new()
                         })
-                        .h(px(14.0))
-                        .text_size(px(11.0))
+                        .min_h(px(16.0))
+                        .text_size(px(font_xs()))
                         .line_height(px(14.0))
                         .text_color(Palette::MUTED),
                     );
                 }
                 row_btn = row_btn.child(right_meta);
 
-                if !disabled && !active {
-                    row_btn = row_btn.hover(|s| s.bg(Palette::hover()));
+                if can_tap && !active {
+                    row_btn = row_btn
+                        .hover(|s| s.bg(Palette::hover()))
+                        .active(|s| s.bg(Palette::SOFT));
                 }
                 row_btn.into_element()
             })
@@ -1104,14 +1090,14 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
 
                                 let u_ch = u.clone();
                                 let gn_ch = g.name.clone();
-                                let mut row_b = view()
-                                    .role(AccessibilityRole::Button)
+                                let mut row_b = nsh_base::button()
+                                    .focus_visible(focus_ring)
                                     .test_id(&format!(
                                         "{}group-{}",
                                         if master_detail { "desktop-" } else { "" },
                                         g.name
                                     ))
-                                    .label(g.name.clone())
+                                    .accessibility_label(g.name.clone())
                                     .min_h(px(control_row() + spacing::SM))
                                     .px(px(spacing::MD))
                                     .py(px(10.0))
@@ -1161,14 +1147,14 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
                                                     sel_lbl
                                                 ))
                                                 .number_of_lines(1)
-                                                .text_size(px(12.0))
+                                                .text_size(px(font_xs()))
                                                 .line_height(px(16.0))
                                                 .text_color(Palette::MUTED),
                                             ),
                                     )
                                     .child(
                                         text(g_count.to_string())
-                                            .text_size(px(12.0))
+                                            .text_size(px(font_xs()))
                                             .line_height(px(16.0))
                                             .tabular_nums()
                                             .text_color(Palette::MUTED),
@@ -1189,18 +1175,12 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
                                         .border_color(if is_active {
                                             Palette::BORDER
                                         } else {
-                                            AdaptiveColor::new(
-                                                hsla(0.0, 0.0, 0.0, 0.0),
-                                                hsla(0.0, 0.0, 0.0, 0.0),
-                                            )
+                                            AdaptiveColor::TRANSPARENT
                                         })
                                         .bg(if is_active {
                                             Palette::PANEL
                                         } else {
-                                            AdaptiveColor::new(
-                                                hsla(0.0, 0.0, 0.0, 0.0),
-                                                hsla(0.0, 0.0, 0.0, 0.0),
-                                            )
+                                            AdaptiveColor::TRANSPARENT
                                         });
                                     if is_active {
                                         row_b = apply_finish(row_b, FinishKind::Card);
@@ -1209,7 +1189,9 @@ fn proxies_view(group_key_arg: Option<String>) -> AnyElement {
                                     row_b = row_b.border_b_1().border_color(Palette::LINE);
                                 }
                                 if !(master_detail && is_active) {
-                                    row_b = row_b.hover(|s| s.bg(Palette::hover()));
+                                    row_b = row_b
+                                        .hover(|s| s.bg(Palette::hover()))
+                                        .active(|s| s.bg(Palette::SOFT));
                                 }
                                 left_items.push(row_b.into_element());
                             }

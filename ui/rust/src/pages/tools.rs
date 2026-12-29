@@ -362,6 +362,20 @@ fn unix_iso_now() -> String {
     format!("t+{secs}s")
 }
 
+fn no_diagnostic_groups() -> AnyElement {
+    let u = use_app();
+    view()
+        .test_id("diagnostics-no-groups")
+        .child(hint_text(
+            u.tr(
+                "暂无可用策略组，请先在订阅中启用含策略组的配置。",
+                "Activate a profile with a proxy group in Subscriptions first.",
+            ),
+            false,
+        ))
+        .into_element()
+}
+
 pub fn diagnostics_page() -> AnyElement {
     let ui = use_app();
     let layout = use_layout();
@@ -476,6 +490,36 @@ pub fn diagnostics_page() -> AnyElement {
         })
     };
 
+    let groups = computed({
+        let c = ui.client.clone();
+        move || {
+            c.with_summary(|s| {
+                s.map(|x| {
+                    x.groups
+                        .iter()
+                        .map(|g| {
+                            (
+                                g.name.clone(),
+                                is_manual_selector(g),
+                                g.effective_selected_node
+                                    .clone()
+                                    .or_else(|| g.selected.clone()),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+            })
+        }
+    });
+    let selected_group = computed(move || {
+        let name = group.get();
+        if groups.with(|all| all.iter().any(|(key, _, _)| *key == name)) {
+            name
+        } else {
+            String::new()
+        }
+    });
     let probe_fn: Rc<dyn Fn()> = {
         let u_p = ui.clone();
         let al_p = alive.clone();
@@ -497,7 +541,11 @@ pub fn diagnostics_page() -> AnyElement {
                 return;
             };
             let sub_group = if probe_route.get_untracked() == "group" {
-                Some(group.get_untracked())
+                let name = selected_group.get_untracked();
+                if name.is_empty() {
+                    return;
+                }
+                Some(name)
             } else {
                 None
             };
@@ -580,28 +628,6 @@ pub fn diagnostics_page() -> AnyElement {
         })
     };
 
-    let groups = computed({
-        let c = ui.client.clone();
-        move || {
-            c.with_summary(|s| {
-                s.map(|x| {
-                    x.groups
-                        .iter()
-                        .map(|g| {
-                            (
-                                g.name.clone(),
-                                is_manual_selector(g),
-                                g.effective_selected_node
-                                    .clone()
-                                    .or_else(|| g.selected.clone()),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-            })
-        }
-    });
     let diag_struct_memo = computed({
         let zh_sig = ui.chinese;
         move || {
@@ -639,7 +665,7 @@ pub fn diagnostics_page() -> AnyElement {
                             let u = u_d.clone();
                             let busy = diag_busy_memo.get();
                             let w_now = watch.get();
-                            let g_now = group.get();
+                            let g_now = selected_group.get();
                             let pr_now = probe_route.get();
                             let url_ok = url_ok_memo.get();
                             let selector = groups.with(|all| all.iter().any(|(name, manual, _)| name == &g_now && *manual));
@@ -939,9 +965,9 @@ pub fn diagnostics_page() -> AnyElement {
                         let u = u_pr.clone();
                         let busy = diag_busy_memo.get();
                         let pr_now = probe_route.get();
-                        let g_now = group.get();
+                        let g_now = selected_group.get();
                         let mut sec = view().gap(px(spacing::SM)).child(select_menu(
-                            None,
+                            Some("diagnostics-route"),
                             u.tr("检测路径", "Probe route"),
                             move || probe_route.get(),
                             vec![
@@ -958,12 +984,15 @@ pub fn diagnostics_page() -> AnyElement {
                             move |next| probe_route.set(next),
                         ));
                         if pr_now == "group" {
+                            if groups.with(|all| all.is_empty()) {
+                                return sec.child(no_diagnostic_groups());
+                            }
                             let g_opts = groups.with(|all| all.iter().map(|(name, _, _)| ChoiceOption::simple(name.clone(), name.clone())).collect());
                             let ch_g = ch_pr.clone();
                             sec = sec.child(select_menu(
-                                None,
+                                Some("diagnostics-group"),
                                 u.tr("策略组", "Proxy group"),
-                                move || group.get(),
+                                move || selected_group.get(),
                                 g_opts,
                                 busy,
                                 move |val| {
@@ -971,13 +1000,12 @@ pub fn diagnostics_page() -> AnyElement {
                                     group.set(val);
                                 },
                             ));
+                            if g_now.is_empty() {
+                                return sec;
+                            }
                             let sel_node = groups.with(|all| all.iter().find(|(name, _, _)| name == &g_now).and_then(|(_,_,node)| node.clone()))
                                 .unwrap_or_else(|| u.tr("未知", "Unknown"));
-                            let cur_sel_val = if g_now.is_empty() {
-                                u.tr("请选择策略组", "Select a proxy group")
-                            } else {
-                                format!("{g_now} → {sel_node}")
-                            };
+                            let cur_sel_val = format!("{g_now} → {sel_node}");
                             sec = sec
                                 .child(detail_row(
                                     None,
@@ -1072,7 +1100,7 @@ pub fn diagnostics_page() -> AnyElement {
                         let status = u.client.status().unwrap_or_default();
                         let busy = diag_busy_memo.get();
                         let pr_now = probe_route.get();
-                        let g_now = group.get();
+                        let g_now = selected_group.get();
                         let url_ok = url_ok_memo.get();
                         let mut sec = view().gap(px(spacing::SM)).child(action_button(ActionProps {
                             id: Some("diagnostics-probe".to_owned()),
@@ -1082,6 +1110,7 @@ pub fn diagnostics_page() -> AnyElement {
                                 u.tr("请先连接 VPN", "Connect VPN first")
                             },
                             kind: ActionKind::Primary,
+                            icon: Some(IconName::Stethoscope),
                             loading: u.client.is_pending("diagnostics.probe"),
                             disabled: busy
                                 || !status.vpn_running
@@ -1200,6 +1229,16 @@ pub fn advanced_diagnostics_page() -> AnyElement {
         }
     });
     let group = signal(group_names.with_untracked(|all| all.first().cloned().unwrap_or_default()));
+    // A refresh may remove the selected group while the user edits domains.
+    // Require an explicit new choice before applying the draft to another group.
+    let selected_group = computed(move || {
+        let name = group.get();
+        if group_names.with(|all| all.contains(&name)) {
+            name
+        } else {
+            String::new()
+        }
+    });
     let domains = signal(String::new());
     let report = signal(String::new());
 
@@ -1229,15 +1268,18 @@ pub fn advanced_diagnostics_page() -> AnyElement {
                     dynamic(move || {
                         let u = u_gs.clone();
                         let busy = u.client.pending() > 0;
+                        if group_names.with(|all| all.is_empty()) {
+                            return no_diagnostic_groups();
+                        }
                         let opts = group_names.with(|all| {
                             all.iter()
                                 .map(|name| ChoiceOption::simple(name.clone(), name.clone()))
                                 .collect()
                         });
                         select_menu(
-                            None,
+                            Some("diagnostics-doh-group"),
                             u.tr("策略组", "Proxy group"),
-                            move || group.get(),
+                            move || selected_group.get(),
                             opts,
                             busy,
                             move |val| group.set(val),
@@ -1248,6 +1290,7 @@ pub fn advanced_diagnostics_page() -> AnyElement {
 
                 // Persistent Domains TextInput — never destroyed on keystrokes.
                 let mut dom_fp = FieldProps::with_signal(u.tr("域名列表", "Domains"), domains);
+                dom_fp.id = Some("diagnostics-doh-domains".to_owned());
                 dom_fp.placeholder = Some("example.com, example.net".to_owned());
                 let dom_input_el = text_field(dom_fp);
 
@@ -1260,14 +1303,20 @@ pub fn advanced_diagnostics_page() -> AnyElement {
                         let busy = u.client.pending() > 0;
                         let u_press = u.clone();
                         action_button(ActionProps {
-                            id: None,
+                            id: Some("diagnostics-doh-apply".to_owned()),
                             label: u.tr("应用 DoH 策略", "Apply DoH policy"),
                             kind: ActionKind::Primary,
+                            icon: Some(IconName::ShieldCheck),
                             loading: u.client.is_pending("diagnostics.serviceDns"),
-                            disabled: busy || group.get().is_empty() || domains_empty_memo.get(),
+                            disabled: busy
+                                || selected_group.get().is_empty()
+                                || domains_empty_memo.get(),
                             on_press: Rc::new(move || {
                                 let submitted = domains.get_untracked();
-                                let g = group.get_untracked();
+                                let g = selected_group.get_untracked();
+                                if g.is_empty() {
+                                    return;
+                                }
                                 let rev = u_press.client.config_revision_untracked();
                                 let u_r = u_press.clone();
                                 let al_r = al.clone();
@@ -1313,6 +1362,7 @@ pub fn advanced_diagnostics_page() -> AnyElement {
                             id: Some("generate-report".to_owned()),
                             label: u.tr("生成报告", "Generate report"),
                             kind: ActionKind::Secondary,
+                            icon: Some(IconName::FileText),
                             loading: u.client.is_pending("diagnostics.report"),
                             disabled: busy,
                             on_press: Rc::new(move || {
@@ -1668,6 +1718,7 @@ pub fn backups_page() -> AnyElement {
                                 id: Some("webdav-upload".to_owned()),
                                 label: u.tr("上传备份", "Upload backup"),
                                 kind: ActionKind::Primary,
+                                icon: Some(IconName::FileUp),
                                 loading: u.client.is_pending("backups.webdavUpload"),
                                 disabled: !url_ok || busy,
                                 on_press: Rc::new(move || wr_up("backups.webdavUpload")),
@@ -1677,6 +1728,7 @@ pub fn backups_page() -> AnyElement {
                                 id: Some("webdav-restore".to_owned()),
                                 label: u.tr("下载并恢复…", "Download and restore…"),
                                 kind: ActionKind::Secondary,
+                                icon: Some(IconName::Download),
                                 loading: u.client.is_pending("backups.webdavRestore"),
                                 disabled: !url_ok || busy,
                                 on_press: Rc::new(move || {

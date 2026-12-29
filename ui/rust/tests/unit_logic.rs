@@ -957,3 +957,85 @@ fn appearance_radio_group_handles_tab_and_arrows() {
         );
     }
 }
+
+#[test]
+fn busy_controls_retain_geometry_and_use_native_motion_unless_reduced() {
+    use nsh_core::{MountItem, transition};
+    use paws_nsh::ui::controls::{
+        ActionKind, ActionProps, IconBtnProps, action_button, icon_button,
+    };
+    use paws_nsh::ui::icons::IconName;
+
+    struct Actions;
+    impl Component for Actions {
+        type Props = ();
+        type Event = NoEvent;
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            use nsh_core::prelude::*;
+            let mut root = view().items_start();
+            for loading in [false, true] {
+                let state = if loading { "busy" } else { "ready" };
+                root = root
+                    .child(action_button(ActionProps {
+                        id: Some(format!("save-{state}")),
+                        label: "Save".into(),
+                        icon: Some(IconName::Save),
+                        kind: ActionKind::Primary,
+                        loading,
+                        ..Default::default()
+                    }))
+                    .child(icon_button(IconBtnProps {
+                        id: Some(format!("refresh-{state}")),
+                        icon: IconName::RefreshCw,
+                        label: "Refresh".into(),
+                        large: false,
+                        loading,
+                        disabled: false,
+                        on_press: Rc::new(|| {}),
+                    }));
+            }
+            root
+        }
+    }
+    for reduced in [false, true] {
+        let mut cfg = EngineConfig::new(Root::of::<Actions>());
+        cfg.environment.reduce_motion = reduced;
+        let mut app = Headless::start(cfg).unwrap();
+        let mut spins = Vec::new();
+        while let Some(batch) = app.next_batch(std::time::Duration::from_secs(1)) {
+            for item in batch.items {
+                if let MountItem::ViewStyle { style, .. } = item
+                    && style.animation.is_some()
+                {
+                    spins.push(style);
+                }
+            }
+            if app.screen().matches("id:refresh-busy").unwrap() {
+                break;
+            }
+        }
+        for action in ["save", "refresh"] {
+            let ready = format!("id:{action}-ready");
+            let busy = format!("id:{action}-busy");
+            let size = |id: &str| app.screen().layout(id).unwrap().unwrap().bounds.size;
+            assert_eq!(size(&ready), size(&busy));
+            let state = app.screen().accessibility_state(&busy).unwrap();
+            assert!(state.disabled && state.busy);
+            assert_eq!(
+                app.screen().view_style(&busy).unwrap().unwrap().opacity,
+                1.0
+            );
+        }
+        assert_eq!(spins.len(), if reduced { 0 } else { 2 });
+        for mut style in spins {
+            let mut live = transition::Live::default();
+            live.restyle(transition::restyle(&Default::default(), &mut style, false).unwrap());
+            let mut frame = Default::default();
+            for (ms, degrees) in [(0., 0.), (200., 90.), (400., 180.), (1000., 90.)] {
+                live.step(ms, &mut frame, &mut style);
+                let angle = live.extra().unwrap_or_default().rotate.0.to_degrees();
+                assert!((angle - degrees).abs() < 1., "time={ms}, angle={angle}");
+            }
+        }
+    }
+}

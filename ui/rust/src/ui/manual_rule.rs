@@ -12,6 +12,7 @@ use super::controls::{
     TabOption, action_button, action_row, check_box, dialog_modal, segmented_tabs, select_menu,
     text_field,
 };
+use super::icons::IconName;
 use super::page_error::page_error;
 use super::surface::{code_block, hint_text, loading_view};
 use super::tokens::{Palette, radius_lg, spacing};
@@ -352,6 +353,7 @@ pub fn manual_rule_dialog(
                     ui_f.tr("保存规则", "Save rule")
                 },
                 kind: ActionKind::Primary,
+                icon: Some(IconName::Save),
                 loading: busy,
                 disabled: !enabled || busy,
                 on_press: scb,

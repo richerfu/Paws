@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use nsh_core::prelude::*;
 
 use crate::locale::{bytes_u64, is_chinese};
@@ -205,7 +206,7 @@ pub fn activity_table_header(prefs: &Preferences, columns: ActivityColumns) -> A
 fn header_cell(label: &str) -> AnyElement {
     text(label.to_owned())
         .number_of_lines(1)
-        .text_size(px(11.0))
+        .text_size(px(font_xs()))
         .line_height(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(Palette::MUTED)
@@ -281,16 +282,16 @@ pub fn activity_table_row(
         .child(
             text(meta)
                 .number_of_lines(1)
-                .text_size(px(11.0))
+                .text_size(px(font_xs()))
                 .line_height(px(15.0))
                 .tabular_nums()
                 .text_color(Palette::MUTED),
         );
 
-    let mut row = view()
+    let mut row = nsh_base::button()
         .test_id(&format!("activity-table-row-{}", connection.id))
-        .role(AccessibilityRole::Button)
-        .label(host)
+        .focus_visible(focus_ring)
+        .accessibility_label(host)
         .bg(if selected {
             Palette::accent_fill()
         } else {
@@ -299,11 +300,17 @@ pub fn activity_table_row(
         .w_full()
         .flex_row()
         .items_center()
-        .min_h(px(46.0))
+        .min_h(px(40.0))
         .px(px(spacing::SM))
-        .py(px(6.0))
+        .py(px(spacing::XXS))
         .gap(px(spacing::SM))
-        .hover(|s| s.bg(Palette::hover()))
+        .hover(move |s| {
+            s.bg(if selected {
+                Palette::accent_fill()
+            } else {
+                Palette::hover()
+            })
+        })
         .active(|s| s.bg(Palette::SOFT))
         .on_press(on_open);
     if divider {
@@ -354,7 +361,7 @@ pub fn activity_table_row(
                     .bg(sc.background)
                     .child(
                         text(lbl)
-                            .text_size(px(11.0))
+                            .text_size(px(font_xs()))
                             .line_height(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(sc.text),
@@ -366,7 +373,7 @@ pub fn activity_table_row(
             cell = cell.child(
                 text(format!("↓ {dl_str}  ↑ {ul_str}"))
                     .number_of_lines(1)
-                    .text_size(px(11.0))
+                    .text_size(px(font_xs()))
                     .line_height(px(16.0))
                     .tabular_nums()
                     .text_color(Palette::MUTED),
@@ -388,27 +395,27 @@ pub fn activity_table_row(
                 connection.started_at.as_deref().unwrap_or(""),
             ))
             .number_of_lines(1)
-            .text_size(px(11.0))
+            .text_size(px(font_xs()))
             .line_height(px(15.0))
             .tabular_nums()
-            .text_color(Palette::FAINT),
+            .text_color(Palette::MUTED),
         );
     } else if let Some(close_cb) = on_close {
         action_col = action_col.child(
-            view()
+            nsh_base::button()
                 .test_id(&format!("close-connection-{}", connection.id))
-                .role(AccessibilityRole::Button)
-                .label(if zh {
+                .focus_visible(focus_ring)
+                .accessibility_label(if zh {
                     "断开连接"
                 } else {
                     "Close connection"
                 })
-                .w(px(26.0))
-                .h(px(26.0))
+                .size(px(super::tokens::control_icon()))
                 .rounded(px(radius_sm()))
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(Palette::SOFT))
+                .hover(|s| s.bg(Palette::hover()))
+                .active(|s| s.bg(Palette::SOFT))
                 .on_press(close_cb)
                 .child(icon(IconName::X, 14.0, Palette::MUTED)),
         );

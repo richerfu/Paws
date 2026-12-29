@@ -270,7 +270,7 @@ fn export_choice(
         );
     if !disabled {
         row = row
-            .hover(|s| s.bg(Palette::SOFT))
+            .hover(|s| s.bg(Palette::hover()))
             .active(|s| s.bg(Palette::SOFT));
     }
     if let Some(tid) = id {
@@ -589,7 +589,7 @@ fn profile_row_view(
         .self_start()
         .mt(px(2.0))
         .child(if refreshing {
-            spinner_view(18.0, Palette::MUTED)
+            spinner_view(icon_sz, Palette::MUTED)
         } else {
             icon(
                 if profile.active {
@@ -1663,10 +1663,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                                     .border_color(if sel.subscription_user_info.is_some() {
                                         Palette::LINE
                                     } else {
-                                        AdaptiveColor::new(
-                                            hsla(0.0, 0.0, 0.0, 0.0),
-                                            hsla(0.0, 0.0, 0.0, 0.0),
-                                        )
+                                        AdaptiveColor::TRANSPARENT
                                     })
                                     .child(detail_row(
                                         None,
@@ -2283,6 +2280,7 @@ fn profiles_view(profile_id_arg: Option<String>) -> AnyElement {
                             id: Some("save-subscription".to_owned()),
                             label: u_foot.tr("保存修改", "Save changes"),
                             kind: ActionKind::Primary,
+                            icon: Some(IconName::Save),
                             loading: is_saving,
                             disabled: !can_save,
                             on_press: save_foot.clone(),

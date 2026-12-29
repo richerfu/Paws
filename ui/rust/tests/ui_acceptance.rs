@@ -1325,3 +1325,128 @@ fn subscription_meter_matches_uploaded_plus_downloaded_bytes_in_list_and_detail(
         }
     }
 }
+
+#[test]
+fn connection_action_keeps_size_and_pending_indicator_across_status_updates() {
+    let id = "id:home-connection-action";
+    for (start, height) in [
+        (
+            start_phone as fn(&MockHost, &str) -> nsh_testing::Headless,
+            48.0,
+        ),
+        (start_tablet, 48.0),
+        (start_desktop, 34.0),
+    ] {
+        let host = MockHost::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        host.channel.handle("core.command", move |call| {
+            tx.send(call).unwrap();
+        });
+        let mut app = start(&host, "zh-CN");
+        app.wait_for(id).unwrap();
+        let size = visible_box(&app, "home-connection-action").size;
+        assert_eq!(size.height.0, height);
+        for (command, busy_label, ready_label, connected) in [
+            ("vpn.stop", "正在断开", "连接", false),
+            ("vpn.start", "正在连接", "停止", true),
+        ] {
+            app.press(id).unwrap();
+            let call = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(call.data()["command"], command);
+            app.wait_until("connection action busy", Duration::from_secs(2), |s| {
+                s.accessibility_state(id)
+                    .is_ok_and(|a| a.busy && a.disabled)
+            })
+            .unwrap();
+            assert_eq!(visible_box(&app, "home-connection-action").size, size);
+            let button = app.screen().accessibility(Some(id)).unwrap().unwrap();
+            assert_eq!(button.name, busy_label);
+            let node = |app: &nsh_testing::Headless| {
+                app.screen()
+                    .layout_nodes()
+                    .into_iter()
+                    .find(|n| n.test_id.as_deref() == Some("home-connection-action"))
+                    .unwrap()
+                    .id
+            };
+            let original = node(&app);
+            host.state.lock().unwrap().status["controllerRunning"] = serde_json::json!(connected);
+            host.push_domain_changed("status");
+            app.wait(Duration::from_millis(120)).unwrap();
+            assert_eq!(node(&app), original, "telemetry restarted the loader");
+            {
+                let mut state = host.state.lock().unwrap();
+                state.status["vpnLifecycle"] =
+                    serde_json::json!(if connected { "connected" } else { "stopped" });
+                state.status["vpnRunning"] = serde_json::json!(connected);
+                state.status["networkProtected"] = serde_json::json!(connected);
+            }
+            host.push_domain_changed("status");
+            let req = call.data()["id"].clone();
+            call.resolve(serde_json::json!({"id": req, "ok": true, "data": null}));
+            app.wait_until("connection action ready", Duration::from_secs(2), |s| {
+                s.accessibility(Some(id))
+                    .unwrap()
+                    .is_some_and(|a| !a.busy && !a.disabled && a.name == ready_label)
+            })
+            .unwrap();
+            assert_eq!(visible_box(&app, "home-connection-action").size, size);
+        }
+    }
+}
+
+#[test]
+fn diagnostics_require_a_current_group_and_keep_the_doh_draft_on_refresh() {
+    let host = MockHost::new();
+    let mut app = start_desktop(&host, "zh-CN");
+    app.wait_for("id:desktop-nav-diagnostics").unwrap();
+    app.press("id:desktop-nav-diagnostics").unwrap();
+    app.wait_for("id:diagnostics-route").unwrap();
+    app.press("id:diagnostics-route").unwrap();
+    app.wait_for("id:select-option-group").unwrap();
+    app.press("id:select-option-group").unwrap();
+    app.wait_for("id:diagnostics-group").unwrap();
+    app.wait_for("请选择").unwrap();
+    assert!(!app.screen().enabled("id:diagnostics-probe").unwrap());
+    app.press("id:diagnostics-group").unwrap();
+    app.wait_for("id:select-option-Proxy").unwrap();
+    app.press("id:select-option-Proxy").unwrap();
+    app.wait_until("probe ready", Duration::from_secs(2), |s| {
+        s.enabled("id:diagnostics-probe").unwrap_or(false)
+    })
+    .unwrap();
+    app.press("id:diagnostics-advanced").unwrap();
+    app.wait_for("id:diagnostics-doh-group").unwrap();
+    app.type_text("id:diagnostics-doh-domains", "example.com")
+        .unwrap();
+    app.wait_until("policy ready", Duration::from_secs(2), |s| {
+        s.enabled("id:diagnostics-doh-apply").unwrap_or(false)
+    })
+    .unwrap();
+
+    let groups = host.state.lock().unwrap().summary["groups"].take();
+    host.state.lock().unwrap().summary["groups"] = serde_json::json!([]);
+    host.push_domain_changed("summary");
+    app.wait_for("id:diagnostics-no-groups").unwrap();
+    assert!(!app.screen().matches("id:diagnostics-doh-group").unwrap());
+    assert!(!app.screen().enabled("id:diagnostics-doh-apply").unwrap());
+    assert!(app.screen().enabled("id:generate-report").unwrap());
+    host.state.lock().unwrap().summary["groups"] = serde_json::json!([groups[1]]);
+    host.push_domain_changed("summary");
+    app.wait_for("id:diagnostics-doh-group").unwrap();
+    app.wait_for("请选择").unwrap();
+    assert!(!app.screen().enabled("id:diagnostics-doh-apply").unwrap());
+    app.press("id:diagnostics-doh-group").unwrap();
+    app.wait_for("id:select-option-GLOBAL").unwrap();
+    app.press("id:select-option-GLOBAL").unwrap();
+    app.wait_until("draft retained", Duration::from_secs(2), |s| {
+        s.enabled("id:diagnostics-doh-apply").unwrap_or(false)
+    })
+    .unwrap();
+    assert!(
+        !host
+            .commands()
+            .iter()
+            .any(|c| c.command == "diagnostics.serviceDns")
+    );
+}

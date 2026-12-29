@@ -132,7 +132,7 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
         Palette::INSET
     };
     let border_col = if danger {
-        AdaptiveColor::new(rgba(0xd43a4a33), rgba(0xff61703d))
+        Palette::danger_border()
     } else {
         Palette::LINE
     };
