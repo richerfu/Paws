@@ -39,7 +39,7 @@ pub(super) fn install_bundled_test_geodata(root: &Path) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../entry/src/main/resources/rawfile/geodata");
     for name in ["Country.mmdb", "GeoLite2-ASN.mmdb", "geosite.dat"] {
-        let destination = root.join("geodata").join(name);
+        let destination = root.join(paws_profile::RUNTIME_GEODATA_DIR).join(name);
         if destination.exists() {
             continue;
         }
@@ -144,7 +144,7 @@ fn mihomo_geodata_refresh_preserves_the_inode_seen_by_live_readers() {
     use std::io::{Read, Seek, SeekFrom};
 
     let root = std::env::temp_dir().join(format!("paws-mmdb-atomic-{}", now_unix_nanos()));
-    let source = root.join("geodata/Country.mmdb");
+    let source = root.join("runtime/geodata/Country.mmdb");
     let destination = root.join("mihomo/Country.mmdb");
     fs::create_dir_all(source.parent().unwrap()).unwrap();
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
@@ -152,7 +152,7 @@ fn mihomo_geodata_refresh_preserves_the_inode_seen_by_live_readers() {
     fs::write(&destination, b"live-mapped-mmdb").unwrap();
 
     let mut live_reader = fs::File::open(&destination).unwrap();
-    copy_atomic_file(&source, &destination).unwrap();
+    install_mihomo_geodata(&root, &root.join("mihomo")).unwrap();
 
     let mut old_contents = Vec::new();
     live_reader.seek(SeekFrom::Start(0)).unwrap();
@@ -8166,6 +8166,7 @@ async fn profile_overrides_reject_old_revisions_and_restore_rules_on_reload_fail
 async fn profile_overrides_are_isolated_and_reach_all_three_engine_configs() {
     let root = std::env::temp_dir().join(format!("paws-overrides-scope-{}", now_unix_nanos()));
     let mut store = paws_profile::ProfileStore::open(root.clone()).unwrap();
+    install_bundled_test_geodata(&root);
     let raw = "proxies: []\ndns:\n  nameserver: [1.1.1.1]\nrules:\n  - MATCH,DIRECT\n";
     let a = store
         .import_profile_content("Office", "test", raw, None)
@@ -8224,7 +8225,8 @@ async fn profile_overrides_are_isolated_and_reach_all_three_engine_configs() {
             assert!(output.contains(marker), "missing {marker}");
         }
     }
-    let meow = load_meow_config_for(&source, MeowLoadPurpose::Capability)
+    let path = store.runtime_yaml_path(&a);
+    let meow = load_meow_config_from_path(&source, &path, MeowLoadPurpose::Capability)
         .await
         .unwrap();
     let rules = meow.raw.rules.unwrap();
@@ -8232,7 +8234,7 @@ async fn profile_overrides_are_isolated_and_reach_all_three_engine_configs() {
     assert_eq!(rules[1], "DOMAIN,manual.example.test,DIRECT");
     assert_eq!(meow.raw.unified_delay, Some(true));
     assert!(!meow.general.tcp_concurrent);
-    let runtime = load_meow_config_for(&source, MeowLoadPurpose::Runtime)
+    let runtime = load_meow_config_from_path(&source, &path, MeowLoadPurpose::Runtime)
         .await
         .unwrap();
     assert_eq!(runtime.general.tcp_concurrent, meow.general.tcp_concurrent);

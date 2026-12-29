@@ -1,7 +1,10 @@
 # GeoData Rawfiles
 
-Paws seeds meow-rs geodata from HarmonyOS rawfiles on app startup. Runtime
-YAML points meow-rs at the app-private copies:
+Paws seeds geodata from HarmonyOS rawfiles on app startup. The databases
+live in `$PAWS_HOME/runtime/geodata` so that meow-rs can validate their
+paths relative to the runtime YAML. On upgrade, Paws moves the existing
+`$PAWS_HOME/geodata` directory into place if the destination is absent.
+The UI and VPN process use the same files.
 
 - `Country.mmdb`
 - `GeoLite2-ASN.mmdb`

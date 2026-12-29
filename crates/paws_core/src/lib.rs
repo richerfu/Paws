@@ -77,6 +77,7 @@ use exit_location::*;
 pub use log_recording::{LogArchiveSummary, LogRecordingStatus};
 use log_recording::{RecordedLogBuffer, RuntimeLogBuffer, MAX_IN_MEMORY_LOGS};
 use logging::*;
+pub use paws_profile::prepare_geodata_dir;
 use platform_ipc::PlatformIpc;
 use platform_owner::{
     JournalRead, PlatformVpnOwnerJournal, PlatformVpnOwnerLease, PlatformVpnOwnerLeaseObservation,
@@ -2314,7 +2315,14 @@ impl CoreHandle {
         )?;
         let meow_ready = { self.lock_state()?.meow_runtime_ready };
         let config = if meow_ready {
-            Some(load_meow_config_for(&runtime_yaml, MeowLoadPurpose::Capability).await?)
+            Some(
+                load_meow_config_from_path(
+                    &runtime_yaml,
+                    &candidate_profiles.runtime_yaml_path(profile_id),
+                    MeowLoadPurpose::Capability,
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -7860,7 +7868,7 @@ fn install_mihomo_geodata(root: &Path, mihomo_home: &Path) -> Result<(), PawsErr
         ("geosite.dat", "GeoSite.dat"),
         ("geoip.dat", "GeoIP.dat"),
     ] {
-        let source = root.join("geodata").join(source);
+        let source = root.join(paws_profile::RUNTIME_GEODATA_DIR).join(source);
         if !source.is_file() {
             continue;
         }

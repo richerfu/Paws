@@ -6,7 +6,7 @@ resolver = "2"
 version = "2.0.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.90"
+rust-version = "1.91"
 
 # Keep debug HAPs debuggable without running the proxy kernel and TLS at -O0.
 [profile.dev]
@@ -33,15 +33,15 @@ ohos-ashmem-binding = "0.1.0"
 ohos-hilog-binding = "0.2.3"
 ohos-resource-manager-binding = "0.3.4"
 
-meow-common = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db" }
-meow-config = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", features = ["anytls", "boring-tls"] }
-meow-dns = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", default-features = false }
-meow-listener = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db" }
-meow-proxy = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", features = ["default", "anytls"], default-features = false }
-meow-trie = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db" }
-meow-rules = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db" }
-meow-transport = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", default-features = false, features = ["simple-obfs"] }
-meow-tunnel = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db" }
+meow-common = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61" }
+meow-config = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61", features = ["anytls"] }
+meow-dns = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61", default-features = false }
+meow-listener = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61" }
+meow-proxy = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61", features = ["default", "anytls"], default-features = false }
+meow-trie = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61" }
+meow-rules = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61" }
+meow-transport = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61", default-features = false, features = ["simple-obfs"] }
+meow-tunnel = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61" }
 
 async-trait = "0.1"
 axum = "0.8"
@@ -50,10 +50,10 @@ futures = "0.3"
 getrandom = "0.2"
 ipnet = "2"
 libc = "0.2"
-maxminddb = { version = "0.27", features = ["mmap"] }
+maxminddb = { version = "0.31", features = ["mmap"] }
 regex = "1"
 rquickjs = { package = "quickjs-jit", version = "=0.15.3", default-features = false, features = ["std"] }
-lwip = { git = "https://github.com/meow-rs/meow-rs", rev = "8e4e948464656380f46f3a98cb168fc35d7708db", package = "meow-lwip" }
+lwip = { git = "https://github.com/meow-rs/meow-rs", rev = "5ace53975cb654b8d26b7359bbe7390cb2c7ef61", package = "meow-lwip" }
 netstack-smoltcp = "0.2"
 napi-build-ohos = "1.2.0"
 napi-derive-ohos = "1.2.0"

@@ -1,6 +1,6 @@
 //! meow-rs translation at the packet-stack boundary.
-/// Version and source revision of the packaged meow-rs engine.
-pub const VERSION: &str = "0.30.0";
+/// Version of the packaged meow-rs engine.
+pub const VERSION: &str = "0.34.1";
 mod memory;
 #[cfg(test)]
 mod tests;

@@ -11,7 +11,8 @@ use std::time::Duration;
 pub const EXTERNAL_HTTP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const EXTERNAL_HTTP_ERROR_BODY_BYTES: usize = 64 * 1024;
 const APP_USER_AGENT: &str = concat!("Paws/", env!("CARGO_PKG_VERSION"));
-const SUBSCRIPTION_USER_AGENT: &str = concat!("clash.meta/0.30.0 Paws/", env!("CARGO_PKG_VERSION"));
+static SUBSCRIPTION_USER_AGENT: Lazy<String> =
+    Lazy::new(|| format!("{} {APP_USER_AGENT}", meow_common::DEFAULT_USER_AGENT));
 const SUBSCRIPTION_ACCEPT: &str =
     "application/yaml, text/yaml, text/plain, application/octet-stream, */*";
 const MAX_PROXY_CLIENTS: usize = 4;
@@ -99,7 +100,7 @@ impl ExternalHttpClientPool {
         Ok(match kind {
             ExternalRequestKind::Generic => request,
             ExternalRequestKind::Subscription => request
-                .header(USER_AGENT, SUBSCRIPTION_USER_AGENT)
+                .header(USER_AGENT, SUBSCRIPTION_USER_AGENT.as_str())
                 .header(ACCEPT, SUBSCRIPTION_ACCEPT)
                 .header(CACHE_CONTROL, "no-cache"),
         })
@@ -518,7 +519,10 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(response.body.contains("ua=clash.meta/0.30.0 Paws/"));
+            assert!(response.body.contains(&format!(
+                "ua=clash.meta/{} {APP_USER_AGENT};",
+                crate::MEOW_RS_VERSION
+            )));
             assert_eq!(
                 response.body.contains("cookie=true"),
                 expected_cookie,

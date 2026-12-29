@@ -34,7 +34,7 @@ fn missing_index_in_non_empty_store_is_not_treated_as_first_run() {
 }
 
 #[test]
-fn first_run_allows_unrelated_seed_geodata() {
+fn first_run_moves_seed_geodata_under_the_runtime_directory() {
     let root = std::env::temp_dir().join(format!("paws-profile-test-{}", next_id("seed-geodata")));
     fs::create_dir_all(root.join("geodata")).unwrap();
     fs::write(root.join("geodata/Country.mmdb"), b"seed").unwrap();
@@ -44,9 +44,24 @@ fn first_run_allows_unrelated_seed_geodata() {
     assert!(store.summaries().is_empty());
     assert!(root.join("profiles.json").is_file());
     assert_eq!(
-        fs::read(root.join("geodata/Country.mmdb")).unwrap(),
+        fs::read(root.join("runtime/geodata/Country.mmdb")).unwrap(),
         b"seed"
     );
+}
+
+#[test]
+fn opening_the_store_keeps_newer_runtime_geodata() {
+    let root = std::env::temp_dir().join(format!("paws-profile-test-{}", next_id("existing-geo")));
+    let dir = prepare_geodata_dir(&root).unwrap();
+    fs::write(dir.join("Country.mmdb"), b"current").unwrap();
+    fs::create_dir_all(root.join("geodata")).unwrap();
+    fs::write(root.join("geodata/Country.mmdb"), b"old").unwrap();
+    let store = ProfileStore::open(&root).unwrap();
+    assert_eq!(
+        fs::read(&store.geodata_files()[0].path).unwrap(),
+        b"current"
+    );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -613,7 +628,7 @@ rules:
         runtime_root.get(&value_key("geox-url")),
         Some(Value::Mapping(geox)) if geox.get(&value_key("geoip")).is_some()
     ));
-    assert!(root.join("geodata").exists());
+    assert!(root.join("runtime/geodata").exists());
     let geodata = runtime_root
         .get(&value_key("geodata"))
         .and_then(Value::as_mapping)
@@ -621,7 +636,7 @@ rules:
     assert_eq!(
         get_string(geodata, "mmdb-path").as_deref(),
         Some(
-            root.join("geodata")
+            root.join("runtime/geodata")
                 .join("Country.mmdb")
                 .to_string_lossy()
                 .as_ref()
@@ -630,7 +645,7 @@ rules:
     assert_eq!(
         get_string(geodata, "asn-path").as_deref(),
         Some(
-            root.join("geodata")
+            root.join("runtime/geodata")
                 .join("GeoLite2-ASN.mmdb")
                 .to_string_lossy()
                 .as_ref()
@@ -639,7 +654,7 @@ rules:
     assert_eq!(
         get_string(geodata, "geosite-path").as_deref(),
         Some(
-            root.join("geodata")
+            root.join("runtime/geodata")
                 .join("geosite.dat")
                 .to_string_lossy()
                 .as_ref()
@@ -777,11 +792,15 @@ fn store_validation_uses_safe_geodata_paths_and_degrades_generated_defaults_when
         .unwrap();
     assert_eq!(
         get_string(geodata, "mmdb-path").as_deref(),
-        Some(root.join("geodata/Country.mmdb").to_string_lossy().as_ref())
+        Some(
+            root.join("runtime/geodata/Country.mmdb")
+                .to_string_lossy()
+                .as_ref()
+        )
     );
 
-    fs::write(root.join("geodata/Country.mmdb"), b"test").unwrap();
-    fs::write(root.join("geodata/geosite.dat"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/Country.mmdb"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/geosite.dat"), b"test").unwrap();
     let available_yaml = sanitize_profile_for_meow_validation_at(&yaml, &root).unwrap();
     let available_value: Value = serde_yaml::from_str(&available_yaml).unwrap();
     assert_eq!(
@@ -1136,8 +1155,8 @@ trojan://secret@proxy.example.test:443?sni=proxy.example.test#Trojan%20A
         vec!["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT", "MATCH,Proxy"]
     );
 
-    fs::write(root.join("geodata/Country.mmdb"), b"test").unwrap();
-    fs::write(root.join("geodata/geosite.dat"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/Country.mmdb"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/geosite.dat"), b"test").unwrap();
     let runtime_yaml = store
         .build_runtime_yaml(&profile_id, RuntimeMode::Rule, &VpnOptions::default())
         .unwrap();
@@ -1180,8 +1199,8 @@ fn legacy_generated_subscription_is_upgraded_in_runtime_without_rewriting_raw_ya
             "DOMAIN-SUFFIX,qq.com,DIRECT",
         )
         .unwrap();
-    fs::write(root.join("geodata/Country.mmdb"), b"test").unwrap();
-    fs::write(root.join("geodata/geosite.dat"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/Country.mmdb"), b"test").unwrap();
+    fs::write(root.join("runtime/geodata/geosite.dat"), b"test").unwrap();
 
     let runtime_yaml = store
         .render_runtime_yaml(&profile_id, RuntimeMode::Rule, &VpnOptions::default())
@@ -2782,7 +2801,7 @@ fn geodata_files_report_app_private_resource_state() {
     assert!(files.iter().any(|file| file.path.ends_with("geosite.dat")));
     assert!(files.iter().all(|file| !file.exists));
 
-    std::fs::write(root.join("geodata").join("geosite.dat"), b"dat").unwrap();
+    std::fs::write(root.join("runtime/geodata").join("geosite.dat"), b"dat").unwrap();
     let files = store.geodata_files();
     let geosite = files
         .iter()

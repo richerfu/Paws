@@ -45,6 +45,8 @@ pub(super) enum MeowLoadPurpose {
 pub(super) async fn load_meow_config(raw_yaml: &str) -> Result<Config, PawsError> {
     load_meow_config_for(raw_yaml, MeowLoadPurpose::Runtime).await
 }
+
+#[cfg(test)]
 pub(super) async fn load_meow_config_for(
     raw_yaml: &str,
     purpose: MeowLoadPurpose,
@@ -76,6 +78,27 @@ struct MeowConfigLoader<'a> {
     raw_yaml: &'a str,
     path: Option<&'a Path>,
     purpose: MeowLoadPurpose,
+}
+
+fn prefer_http_proxy_credentials(raw: &mut meow_config::raw::RawConfig) {
+    // Meow generates Proxy-Authorization from explicit credentials. Remove
+    // only the duplicate from this projection. Header-only authentication
+    // must still fail validation so it cannot silently become anonymous.
+    for proxy in raw.proxies.iter_mut().flatten() {
+        if !proxy
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.eq_ignore_ascii_case("http"))
+            || !["username", "password"]
+                .iter()
+                .all(|key| proxy.get(*key).is_some_and(|v| v.is_string()))
+        {
+            continue;
+        }
+        if let Some(headers) = proxy.get_mut("headers").and_then(|v| v.as_object_mut()) {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("Proxy-Authorization"));
+        }
+    }
 }
 
 fn validate_read_only_meow_construction(
@@ -154,6 +177,7 @@ impl MeowConfigLoader<'_> {
             runtime.block_on(async {
                 let mut raw = meow_config::parse_raw_yaml(&raw_yaml)
                     .map_err(|error| PawsError::Core(error.to_string()))?;
+                prefer_http_proxy_credentials(&mut raw);
                 if let Some(dns) = raw.dns.as_mut() {
                     // Preserve Paws policy isolation through the upstream API.
                     dns.nameserver_policy_exclusive.get_or_insert(true);
@@ -566,6 +590,30 @@ pub(super) fn rule_lookup_metadata(
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn http_auth_keeps_explicit_credentials_and_rejects_header_only_auth() {
+        let source = r#"
+proxies:
+  - name: upstream
+    type: http
+    server: 127.0.0.1
+    port: 8080
+    username: alice
+    password: fixture
+    headers: {pRoXy-Authorization: "Bearer fixture", User-Agent: Paws}
+rules: ["MATCH,upstream"]
+"#;
+        let header_only = source.replace("    username: alice\n    password: fixture\n", "");
+        for purpose in [MeowLoadPurpose::Capability, MeowLoadPurpose::Runtime] {
+            let config = load_meow_config_for(source, purpose).await.unwrap();
+            let proxy = &config.raw.proxies.as_ref().unwrap()[0];
+            assert_eq!(proxy["username"], "alice");
+            assert_eq!(proxy["password"], "fixture");
+            assert_eq!(proxy["headers"], serde_json::json!({"User-Agent": "Paws"}));
+            assert!(load_meow_config_for(&header_only, purpose).await.is_err());
+        }
+    }
 
     #[tokio::test]
     async fn read_only_loader_validates_proxy_server_nameserver_policy_urls() {
