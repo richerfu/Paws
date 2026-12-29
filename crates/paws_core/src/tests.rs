@@ -7970,8 +7970,10 @@ async fn rule_mode_dns_detour_tracks_runtime_proxy_group_selection_in_meow() {
     let (port_b, hits_b, relay_b) = spawn_counting_socks5_relay().await;
     let (dns_port, dns_server) = spawn_local_tcp_dns_server([93, 184, 216, 34]).await;
 
+    // Keep the fixture on its local TCP resolver. The app's default
+    // GeoSite policies and public fallbacks can otherwise answer first.
     let yaml = format!(
-        "proxies:\n  - {{name: node-a, type: socks5, server: 127.0.0.1, port: {port_a}}}\n  - {{name: node-b, type: socks5, server: 127.0.0.1, port: {port_b}}}\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [node-a, node-b]\ndns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - tcp://127.0.0.1:{dns_port}#Proxy\nrules:\n  - MATCH,Proxy\n"
+        "proxies:\n  - {{name: node-a, type: socks5, server: 127.0.0.1, port: {port_a}}}\n  - {{name: node-b, type: socks5, server: 127.0.0.1, port: {port_b}}}\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [node-a, node-b]\ndns:\n  enable: true\n  ipv6: false\n  nameserver:\n    - tcp://127.0.0.1:{dns_port}#Proxy\n  fallback: []\n  nameserver-policy: {{}}\nrules:\n  - MATCH,Proxy\n"
     );
     let core = CoreHandle::new_with_profile_root(&root);
     let id = core
@@ -8109,4 +8111,131 @@ async fn extension_reload_and_traffic_accounting_preserve_rule_mode_proxy_select
     );
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn profile_overrides_reject_old_revisions_and_restore_rules_on_reload_failure() {
+    let root = std::env::temp_dir().join(format!("paws-overrides-atomic-{}", now_unix_nanos()));
+    let core = CoreHandle::new_with_profile_root(&root);
+    let id = core
+        .import_profile_from_content(
+            "Network",
+            "test",
+            &paws_profile::default_runtime_yaml(),
+            None,
+        )
+        .await
+        .unwrap();
+    core.activate_profile(&id).await.unwrap();
+    let revision = core.command_context().unwrap().config_revision;
+    let mut draft = core.profile_override_draft(&id, revision).unwrap();
+    draft.options.network.enabled = true;
+    draft.options.network.ipv6 = true;
+    draft.rules = "DOMAIN,example.org,DIRECT".into();
+    let before = std::fs::read(root.join("profiles.json")).unwrap();
+    let preview = core
+        .preview_profile_overrides(&id, revision, draft.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview["ipv6"], true);
+    assert_eq!(std::fs::read(root.join("profiles.json")).unwrap(), before);
+    core.fail_next_config_reload.store(true, Ordering::Release);
+    let err = core
+        .set_profile_overrides_checked(&id, revision, draft.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("rolled back"), "{err}");
+    assert_eq!(std::fs::read(root.join("profiles.json")).unwrap(), before);
+    let current = core.command_context().unwrap().config_revision;
+    let saved = core
+        .set_profile_overrides_checked(&id, current, draft.clone())
+        .await
+        .unwrap();
+    assert!(saved.vpn_options.ipv6);
+    assert_eq!(saved.rules[0].line, "DOMAIN,example.org,DIRECT");
+    assert!(matches!(
+        core.set_profile_overrides_checked(&id, current, draft)
+            .await,
+        Err(PawsError::StaleConfigRevision { .. })
+    ));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn profile_overrides_are_isolated_and_reach_all_three_engine_configs() {
+    let root = std::env::temp_dir().join(format!("paws-overrides-scope-{}", now_unix_nanos()));
+    let mut store = paws_profile::ProfileStore::open(root.clone()).unwrap();
+    let raw = "proxies: []\ndns:\n  nameserver: [1.1.1.1]\nrules:\n  - MATCH,DIRECT\n";
+    let a = store
+        .import_profile_content("Office", "test", raw, None)
+        .unwrap();
+    let b = store
+        .import_profile_content("Home", "test", raw, None)
+        .unwrap();
+    store.set_active(&a).unwrap();
+    let source_path = root.join(&store.profile(&a).unwrap().raw_yaml_path);
+    let imported = std::fs::read(&source_path).unwrap();
+    let mut draft = store.override_draft(&a).unwrap();
+    draft.options.network.enabled = true;
+    draft.options.network.routes = "192.0.2.0/24".into();
+    draft.options.network.unified_delay = true;
+    draft.options.dns.enabled = true;
+    draft.options.dns.mode = "fake-ip".into();
+    draft.resolver.enabled = true;
+    draft.resolver.upstreams = "9.9.9.9".into();
+    draft.resolver.policy.clear();
+    draft.resolver.fallbacks.clear();
+    draft.rules = "DOMAIN,manual.example.test,DIRECT".into();
+    draft.options.scripts.push(paws_profile::ConfigScript {
+        name: "Local".into(),
+        enabled: true,
+        source: "function main(c, n) { if (n !== 'Office') throw Error(); c.rules.unshift('DOMAIN,script.example.test,REJECT'); return c; }".into(),
+    });
+    store.save_overrides(&a, draft).unwrap();
+    store.set_active(&b).unwrap();
+    let other = store.override_draft(&b).unwrap();
+    assert_eq!(other.profile_name, "Home");
+    assert!(other.rules.is_empty() && !other.resolver.enabled);
+    assert_eq!(other.options, paws_profile::ProfileOverrides::default());
+    assert_eq!(store.active_vpn_options().unwrap().dns_servers, ["1.1.1.1"]);
+    drop(store);
+    let mut store = paws_profile::ProfileStore::open(root.clone()).unwrap();
+    store.set_active(&a).unwrap();
+    let opts = store.active_vpn_options().unwrap();
+    assert_eq!(opts.routes, ["192.0.2.0/24"]);
+    assert_eq!(opts.dns_servers, ["9.9.9.9"]);
+    let source = store
+        .render_runtime_yaml(&a, RuntimeMode::Rule, &opts)
+        .unwrap();
+    let services = paws_engine::EngineNetworkServices::default();
+    let mihomo = render_mihomo_runtime_yaml(&source, &services).unwrap();
+    let sing = render_sing_box_runtime_json(
+        &source,
+        RuntimeMode::Rule,
+        &BTreeMap::new(),
+        &opts,
+        &services,
+    )
+    .unwrap();
+    assert_eq!(sing.skipped_rule_count, 0);
+    for output in [&mihomo, &sing.config_json] {
+        for marker in ["script.example.test", "manual.example.test", "9.9.9.9"] {
+            assert!(output.contains(marker), "missing {marker}");
+        }
+    }
+    let meow = load_meow_config_for(&source, MeowLoadPurpose::Capability)
+        .await
+        .unwrap();
+    let rules = meow.raw.rules.unwrap();
+    assert_eq!(rules[0], "DOMAIN,script.example.test,REJECT");
+    assert_eq!(rules[1], "DOMAIN,manual.example.test,DIRECT");
+    assert_eq!(meow.raw.unified_delay, Some(true));
+    assert!(!meow.general.tcp_concurrent);
+    let runtime = load_meow_config_for(&source, MeowLoadPurpose::Runtime)
+        .await
+        .unwrap();
+    assert_eq!(runtime.general.tcp_concurrent, meow.general.tcp_concurrent);
+    assert_eq!(runtime.raw.rules.as_ref().unwrap(), &rules);
+    assert_eq!(std::fs::read(source_path).unwrap(), imported);
+    std::fs::remove_dir_all(root).unwrap();
 }

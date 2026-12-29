@@ -98,6 +98,8 @@ impl<'a> MeowPreviewLoader<'a> {
             .parse()
             .map_err(construction)?;
         config.general.ipv6 = meow_config::effective_ipv6(self.raw.ipv6);
+        config.general.tcp_concurrent =
+            meow_config::effective_tcp_concurrent(self.raw.tcp_concurrent);
         config.sniffer = meow_config::sniffer_config_from_raw(&self.raw).map_err(construction)?;
         config.listeners.named =
             meow_config::resolve_named_listeners(&self.raw).map_err(construction)?;

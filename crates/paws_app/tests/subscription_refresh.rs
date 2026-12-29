@@ -31,7 +31,13 @@ async fn subscription_commands_restart_only_for_changed_active_configuration() {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
-            stream.read(&mut request).await.unwrap();
+            let mut used = 0;
+            while !request[..used].windows(4).any(|s| s == b"\r\n\r\n") {
+                assert!(used < request.len(), "fixture request headers too large");
+                let n = stream.read(&mut request[used..]).await.unwrap();
+                assert!(n > 0, "fixture received incomplete request headers");
+                used += n;
+            }
             let body = served.lock().unwrap().clone();
             let status = if server_failing.load(Ordering::Acquire) {
                 "503 Service Unavailable"

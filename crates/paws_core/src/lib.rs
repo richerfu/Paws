@@ -4826,6 +4826,10 @@ impl CoreHandle {
                 )) as Arc<dyn meow_common::HostResolver>
             });
         let auth = config.auth.clone();
+        // These switches are global to the embedded meow-rs runtime. A
+        // capability probe or a failed candidate must not change a live tunnel.
+        let tcp_concurrent = config.general.tcp_concurrent;
+        let unified_delay = config.raw.unified_delay.unwrap_or(false);
         let loaded_rule_lines = config.raw.rules.clone().unwrap_or_default();
         let proxy_provider_registry = config.proxy_providers.clone();
         let rule_provider_registry = config.rule_providers.clone();
@@ -4918,6 +4922,10 @@ impl CoreHandle {
         }
         state.tunnel = Some(tunnel);
         state.meow_runtime_ready = purpose == MeowLoadPurpose::Runtime;
+        if state.meow_runtime_ready {
+            meow_common::dial::set_tcp_concurrent(tcp_concurrent);
+            meow_proxy::health::set_unified_delay(unified_delay);
+        }
         state.sniffer_config = sniffer_config;
         state.proxy_groups = proxy_groups;
         state.providers = providers;
@@ -6026,6 +6034,67 @@ impl CoreHandle {
         )
         .await
         .map(|_| ())
+    }
+
+    pub fn profile_override_draft(
+        &self,
+        id: &str,
+        revision: u64,
+    ) -> Result<paws_profile::OverrideDraft, PawsError> {
+        let state = self.lock_state()?;
+        Self::ensure_config_revision_locked(&state, revision)?;
+        if state.profiles.active_profile() != Some(id) {
+            return Err(PawsError::Core("Active profile changed".into()));
+        }
+        state.profiles.override_draft(id)
+    }
+
+    pub async fn preview_profile_overrides(
+        &self,
+        id: &str,
+        revision: u64,
+        draft: paws_profile::OverrideDraft,
+    ) -> Result<serde_json::Value, PawsError> {
+        let store = {
+            let state = self.lock_state()?;
+            Self::ensure_config_revision_locked(&state, revision)?;
+            if state.profiles.active_profile() != Some(id) {
+                return Err(PawsError::Core("Active profile changed".into()));
+            }
+            state.profiles.clone()
+        };
+        // Neither the live store nor its lock is held by the script interpreter.
+        let id = id.to_owned();
+        let result = tokio::task::spawn_blocking(move || store.preview_overrides(&id, draft))
+            .await
+            .map_err(|_| PawsError::Core("Override preview failed".into()))??;
+        let state = self.lock_state()?;
+        Self::ensure_config_revision_locked(&state, revision)?;
+        Ok(result)
+    }
+
+    pub async fn set_profile_overrides_checked(
+        &self,
+        id: &str,
+        revision: u64,
+        draft: paws_profile::OverrideDraft,
+    ) -> Result<ConfigProjection, PawsError> {
+        self.preview_profile_overrides(id, revision, draft.clone())
+            .await?;
+        // This transaction restores the entire index (including the order and
+        // enabled state of every custom rule) if loading the new config fails.
+        self.mutate_profile_store_config(
+            id,
+            revision,
+            format!("Profile overrides updated for {id}"),
+            move |profiles| {
+                if profiles.active_profile() != Some(id) {
+                    return Err(PawsError::Core("Active profile changed".into()));
+                }
+                profiles.save_overrides(id, draft)
+            },
+        )
+        .await
     }
 
     pub async fn set_profile_dns_config(
