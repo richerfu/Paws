@@ -379,7 +379,7 @@ def prepare(repo, stage, hap, manifest_path, nonce, fixture_host='127.0.0.1', ht
         'nativeLibraries': {name: {'sha256': digest(data), 'bytes': len(data)} for name, data in sorted(libraries.items())},
         'rawfiles': {name: {'sha256': digest(data), 'bytes': len(data)} for name, data in sorted(rawfiles.items())},
         'execution': {'core': 'production', 'gateway': 'production', 'uiCommandSession': 'production',
-            'uiBundle': 'pure-rust nsh-platform-harmonyos 0.8.0', 'signing': 'not performed; same-bundle normal key required'},
+            'uiBundle': 'pure-rust nsh-platform-harmonyos 0.11.0', 'signing': 'not performed; same-bundle normal key required'},
         'networkProbe': {'host': fixture_host, 'httpPort': http_port, 'dnsUpstreamPort': dns_port,
             'udpEchoPort': udp_port,
             'dnsTunAddress': '172.19.0.2:53', 'timeoutMs': 5000, 'closeTimeoutMs': 1000,

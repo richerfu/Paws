@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise pure-Rust NSH 0.8 + paws-nsh build input resolution and verification."""
+"""Exercise pure-Rust NSH 0.11 + paws-nsh build input resolution and verification."""
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,7 @@ class SourceIdentityTests(unittest.TestCase):
         self.root = Path(self.temporary.name) / 'Paws'
         self.runner = self.root / 'scripts/nsh-harmonyos-runner'
         self.ui = self.root / 'ui/rust'
-        self.hm = Path(self.temporary.name) / 'nsh-platform-harmonyos-0.8.0'
+        self.hm = Path(self.temporary.name) / 'nsh-platform-harmonyos-0.11.0'
 
         (self.runner).mkdir(parents=True)
         (self.runner / 'Cargo.toml').write_text('[package]\nname = "nsh-harmonyos-runner"\n')
@@ -29,25 +29,25 @@ class SourceIdentityTests(unittest.TestCase):
         (self.ui / 'src/lib.rs').write_text('pub fn root() {}\n')
 
         (self.hm / 'arkts/src/main/ets').mkdir(parents=True)
-        (self.hm / 'Cargo.toml').write_text('[package]\nname = "nsh-platform-harmonyos"\nversion = "0.8.0"\n')
-        (self.hm / 'arkts/oh-package.json5').write_text('{"name": "@nsh/harmonyos", "version": "0.8.0"}\n')
+        (self.hm / 'Cargo.toml').write_text('[package]\nname = "nsh-platform-harmonyos"\nversion = "0.11.0"\n')
+        (self.hm / 'arkts/oh-package.json5').write_text('{"name": "@nsh/harmonyos", "version": "0.11.0"}\n')
         (self.hm / 'arkts/src/main/ets/NshHost.ets').write_text('export class NshSurface {}\n')
 
-        self.core = Path(self.temporary.name) / 'nsh-core-0.8.1'
+        self.core = Path(self.temporary.name) / 'nsh-core-0.11.0'
         self.core.mkdir()
-        (self.core / 'Cargo.toml').write_text('[package]\nname = "nsh-core"\nversion = "0.8.1"\n')
+        (self.core / 'Cargo.toml').write_text('[package]\nname = "nsh-core"\nversion = "0.11.0"\n')
 
         self.metadata = {
             'packages': [
                 {
                     'name': 'nsh-platform-harmonyos',
-                    'version': '0.8.0',
-                    'source': 'registry+https://github.com/rust-lang/crates.io-index',
+                    'version': '0.11.0',
+                    'source': 'git+https://github.com/huacnlee/nsh-platform-harmonyos.git?rev=2990a71d01c0099fdd52ffb559c2dec0d861d55f#2990a71d01c0099fdd52ffb559c2dec0d861d55f',
                     'manifest_path': str(self.hm / 'Cargo.toml'),
                 },
                 {
                     'name': 'nsh-core',
-                    'version': '0.8.1',
+                    'version': '0.11.0',
                     'source': 'registry+https://github.com/rust-lang/crates.io-index',
                     'manifest_path': str(self.core / 'Cargo.toml'),
                 },
@@ -71,10 +71,10 @@ class SourceIdentityTests(unittest.TestCase):
     def test_unchanged_sources_reuse_and_missing_digests_fail_closed(self):
         before = self.resolve()
         self.assertEqual(before['format'], 'Paws-nsh-inputs-v2')
-        self.assertEqual(before['hostModel'], 'pure-rust-nsh-0.8')
-        self.assertEqual(before['harmonyosVersion'], '0.8.0')
-        self.assertEqual(before['nshCoreVersion'], '0.8.1')
-        self.assertEqual(before['nshRevision'], 'nsh-platform-harmonyos-0.8.0')
+        self.assertEqual(before['hostModel'], 'pure-rust-nsh-0.11')
+        self.assertEqual(before['harmonyosVersion'], '0.11.0')
+        self.assertEqual(before['nshCoreVersion'], '0.11.0')
+        self.assertEqual(before['nshRevision'], 'nsh-platform-harmonyos-0.11.0')
         verify_source_identity(before, self.resolve())
 
         corrupt = json.loads(json.dumps(before))

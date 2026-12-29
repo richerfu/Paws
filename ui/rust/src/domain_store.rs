@@ -10,7 +10,7 @@ use crate::model::{
     AboutDomain, ConfigDomain, ConnectionsDomain, DnsDomain, DomainInterest, DomainName,
     DomainProjection, DomainRevision, GeodataDomain, HomeSummary, LogsDomain, ObservationMeta,
     Profile, ProfilesDomain, ProvidersDomain, ProxiesDomain, RequestsDomain, RulesDomain,
-    StateBarrier, StateChanged, StatusDomain, TrafficDetail,
+    StateBarrier, StateChanged, StatusDomain, TrafficDetail, normalize_js_numbers,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum DomainPhase {
 pub struct DomainEntry {
     pub interest: DomainInterest,
     pub raw: Signal<Option<Value>>,
+    pub has_data: Signal<bool>,
+    pub proxies_parsed: Signal<Option<ProxiesDomain>>,
     pub phase: Signal<DomainPhase>,
     pub error: Signal<String>,
     pub version: Signal<i64>,
@@ -41,6 +43,8 @@ impl DomainEntry {
         Self {
             interest,
             raw: signal(None),
+            has_data: signal(false),
+            proxies_parsed: signal(None),
             phase: signal(DomainPhase::Idle),
             error: signal(String::new()),
             version: signal(-1),
@@ -135,6 +139,7 @@ struct StoreInner {
     owner: Owner,
     send_fn: RefCell<Option<DomainSendFn>>,
     report_error: Rc<dyn Fn(String)>,
+    last_reported_error: RefCell<Option<(u64, String)>>,
     timeout_ms: u64,
 }
 
@@ -278,6 +283,7 @@ impl DomainStore {
                 owner,
                 send_fn: RefCell::new(None),
                 report_error: Rc::new(report_error),
+                last_reported_error: RefCell::new(None),
                 timeout_ms,
             }),
         }
@@ -305,8 +311,151 @@ impl DomainStore {
         self.inner.config_revision.get()
     }
 
+    pub fn config_revision_untracked(&self) -> u64 {
+        self.inner.config_revision.get_untracked()
+    }
+
     pub fn latest_revision(&self) -> u64 {
         self.inner.latest_revision.get()
+    }
+
+    pub fn with_config<R>(&self, f: impl FnOnce(Option<&ConfigDomain>) -> R) -> R {
+        self.inner.config.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_config_untracked<R>(&self, f: impl FnOnce(Option<&ConfigDomain>) -> R) -> R {
+        self.inner.config.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_status<R>(&self, f: impl FnOnce(Option<&StatusDomain>) -> R) -> R {
+        self.inner.status.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_status_untracked<R>(&self, f: impl FnOnce(Option<&StatusDomain>) -> R) -> R {
+        self.inner.status.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_summary<R>(&self, f: impl FnOnce(Option<&HomeSummary>) -> R) -> R {
+        self.inner.summary.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_summary_untracked<R>(&self, f: impl FnOnce(Option<&HomeSummary>) -> R) -> R {
+        self.inner.summary.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_traffic<R>(&self, f: impl FnOnce(Option<&TrafficDetail>) -> R) -> R {
+        self.inner.traffic.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_traffic_untracked<R>(&self, f: impl FnOnce(Option<&TrafficDetail>) -> R) -> R {
+        self.inner.traffic.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_profiles<R>(&self, f: impl FnOnce(Option<&ProfilesDomain>) -> R) -> R {
+        self.inner.profiles.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_profiles_untracked<R>(&self, f: impl FnOnce(Option<&ProfilesDomain>) -> R) -> R {
+        self.inner.profiles.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_proxies<R>(&self, f: impl FnOnce(Option<&ProxiesDomain>) -> R) -> R {
+        self.inner.proxies.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_proxies_untracked<R>(&self, f: impl FnOnce(Option<&ProxiesDomain>) -> R) -> R {
+        self.inner.proxies.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_proxies_group<R>(
+        &self,
+        group_key: &str,
+        f: impl FnOnce(Option<&ProxiesDomain>) -> R,
+    ) -> R {
+        let entry = self.entry(&DomainInterest {
+            domain: DomainName::Proxies,
+            group_key: Some(group_key.to_owned()),
+        });
+        entry.proxies_parsed.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_proxies_group_untracked<R>(
+        &self,
+        group_key: &str,
+        f: impl FnOnce(Option<&ProxiesDomain>) -> R,
+    ) -> R {
+        let entry = self.entry(&DomainInterest {
+            domain: DomainName::Proxies,
+            group_key: Some(group_key.to_owned()),
+        });
+        entry.proxies_parsed.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_rules<R>(&self, f: impl FnOnce(Option<&RulesDomain>) -> R) -> R {
+        self.inner.rules.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_rules_untracked<R>(&self, f: impl FnOnce(Option<&RulesDomain>) -> R) -> R {
+        self.inner.rules.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_providers<R>(&self, f: impl FnOnce(Option<&ProvidersDomain>) -> R) -> R {
+        self.inner.providers.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_providers_untracked<R>(&self, f: impl FnOnce(Option<&ProvidersDomain>) -> R) -> R {
+        self.inner.providers.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_geodata<R>(&self, f: impl FnOnce(Option<&GeodataDomain>) -> R) -> R {
+        self.inner.geodata.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_geodata_untracked<R>(&self, f: impl FnOnce(Option<&GeodataDomain>) -> R) -> R {
+        self.inner.geodata.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_connections<R>(&self, f: impl FnOnce(Option<&ConnectionsDomain>) -> R) -> R {
+        self.inner.connections.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_connections_untracked<R>(
+        &self,
+        f: impl FnOnce(Option<&ConnectionsDomain>) -> R,
+    ) -> R {
+        self.inner.connections.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_requests<R>(&self, f: impl FnOnce(Option<&RequestsDomain>) -> R) -> R {
+        self.inner.requests.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_requests_untracked<R>(&self, f: impl FnOnce(Option<&RequestsDomain>) -> R) -> R {
+        self.inner.requests.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_logs<R>(&self, f: impl FnOnce(Option<&LogsDomain>) -> R) -> R {
+        self.inner.logs.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_logs_untracked<R>(&self, f: impl FnOnce(Option<&LogsDomain>) -> R) -> R {
+        self.inner.logs.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_dns<R>(&self, f: impl FnOnce(Option<&DnsDomain>) -> R) -> R {
+        self.inner.dns.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_dns_untracked<R>(&self, f: impl FnOnce(Option<&DnsDomain>) -> R) -> R {
+        self.inner.dns.with_untracked(|v| f(v.as_ref()))
+    }
+
+    pub fn with_about<R>(&self, f: impl FnOnce(Option<&AboutDomain>) -> R) -> R {
+        self.inner.about.with(|v| f(v.as_ref()))
+    }
+
+    pub fn with_about_untracked<R>(&self, f: impl FnOnce(Option<&AboutDomain>) -> R) -> R {
+        self.inner.about.with_untracked(|v| f(v.as_ref()))
     }
 
     pub fn config(&self) -> Option<ConfigDomain> {
@@ -337,14 +486,7 @@ impl DomainStore {
     }
 
     pub fn proxies_group(&self, group_key: &str) -> Option<ProxiesDomain> {
-        let entry = self.entry(&DomainInterest {
-            domain: DomainName::Proxies,
-            group_key: Some(group_key.to_owned()),
-        });
-        entry
-            .raw
-            .get()
-            .and_then(|v| serde_json::from_value::<ProxiesDomain>(v).ok())
+        self.with_proxies_group(group_key, |d| d.cloned())
     }
 
     pub fn rules(&self) -> Option<RulesDomain> {
@@ -388,7 +530,9 @@ impl DomainStore {
             return;
         }
         batch(|| {
-            for value in projections {
+            for raw_value in projections {
+                let mut value = raw_value.clone();
+                normalize_js_numbers(&mut value.data);
                 if validate_data(value.domain, &value.data).is_err() {
                     continue;
                 }
@@ -397,10 +541,12 @@ impl DomainStore {
                     group_key: value.group_key.clone(),
                 };
                 let entry = self.entry(&interest);
-                if entry.raw.get_untracked().is_some() || entry.version.get_untracked() >= 0 {
+                if entry.has_data.get_untracked() || entry.version.get_untracked() >= 0 {
                     continue;
                 }
-                self.apply_entry(&entry, value);
+                if self.apply_entry(&entry, &value).is_err() {
+                    continue;
+                }
                 if value.observation.is_some() {
                     entry.observation.set(value.observation.clone());
                 }
@@ -440,11 +586,19 @@ impl DomainStore {
     pub fn has(&self, domains: &[DomainName]) -> bool {
         domains
             .iter()
-            .all(|d| self.entry(&DomainInterest::from(*d)).raw.get().is_some())
+            .all(|d| self.entry(&DomainInterest::from(*d)).has_data.get())
+    }
+
+    pub fn has_untracked(&self, domains: &[DomainName]) -> bool {
+        domains.iter().all(|d| {
+            self.entry(&DomainInterest::from(*d))
+                .has_data
+                .get_untracked()
+        })
     }
 
     pub fn has_interests(&self, inputs: &[DomainInterest]) -> bool {
-        inputs.iter().all(|i| self.entry(i).raw.get().is_some())
+        inputs.iter().all(|i| self.entry(i).has_data.get())
     }
 
     pub fn acquire_lease(&self, inputs: Vec<DomainInterest>) -> DomainLease {
@@ -477,9 +631,9 @@ impl DomainStore {
         let generation = self.inner.generation.get() as i64;
         inputs.iter().all(|i| {
             let entry = self.entry(i);
-            entry.phase.get_untracked() == DomainPhase::Ready
-                && entry.applied_generation.get_untracked() == generation
-                && entry.version.get_untracked() >= entry.fresh_target.get() as i64
+            entry.phase.get() == DomainPhase::Ready
+                && entry.applied_generation.get() == generation
+                && entry.version.get() >= entry.fresh_target.get() as i64
         })
     }
 
@@ -492,11 +646,11 @@ impl DomainStore {
             }
             let entry = self.entry(&interest);
             self.fresh(&[DomainInterest::from(DomainName::Config)])
-                && entry.raw.get_untracked().is_some()
-                && entry.phase.get_untracked() != DomainPhase::Error
-                && entry.applied_generation.get_untracked() == generation
+                && entry.has_data.get()
+                && entry.phase.get() != DomainPhase::Error
+                && entry.applied_generation.get() == generation
                 && self.inner.profiles_config_revision.get()
-                    == self.inner.config_revision.get_untracked() as i64
+                    == self.inner.config_revision.get() as i64
         })
     }
 
@@ -589,7 +743,7 @@ impl DomainStore {
                     entry.target.set(change.revision);
                 }
                 if silent_continuous.is_some_and(|set| set.contains(&key))
-                    && entry.raw.get_untracked().is_some()
+                    && entry.has_data.get_untracked()
                     && entry.phase.get_untracked() == DomainPhase::Ready
                 {
                     entry.failed_generation.set(None);
@@ -602,7 +756,7 @@ impl DomainStore {
                 if change.revision > entry.fresh_target.get() {
                     entry.fresh_target.set(change.revision);
                 }
-                if entry.raw.get_untracked().is_some()
+                if entry.has_data.get_untracked()
                     && entry.phase.get_untracked() == DomainPhase::Ready
                     && entry.version.get_untracked() >= entry.target.get() as i64
                 {
@@ -677,7 +831,7 @@ impl DomainStore {
                 if req.revision > entry.fresh_target.get() {
                     entry.fresh_target.set(req.revision);
                 }
-                if !self.fresh(&[entry.interest.clone()])
+                if !self.fresh(std::slice::from_ref(&entry.interest))
                     && entry.failed_generation.get() != Some(generation)
                 {
                     entry.phase.set(DomainPhase::Loading);
@@ -770,11 +924,11 @@ impl DomainStore {
                     && entry.phase.get_untracked() == DomainPhase::Ready
                     && entry.applied_generation.get_untracked() == prev_generation as i64
                     && entry.version.get_untracked() >= entry.fresh_target.get() as i64
-                    && entry.raw.get_untracked().is_some();
+                    && entry.has_data.get_untracked();
                 if continuous_fresh {
                     continuous_keys.insert(key.clone());
                     entry.applied_generation.set(generation as i64);
-                } else if entry.raw.get_untracked().is_none()
+                } else if !entry.has_data.get_untracked()
                     || entry.phase.get_untracked() == DomainPhase::Error
                 {
                     entry.phase.set(DomainPhase::Loading);
@@ -824,15 +978,47 @@ impl DomainStore {
         );
     }
 
+    fn report_background_error(&self, generation: u64, message: &str) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut last = self.inner.last_reported_error.borrow_mut();
+        if let Some((prev_gen, ref prev_msg)) = *last
+            && prev_gen == generation
+            && prev_msg == trimmed
+        {
+            return;
+        }
+        *last = Some((generation, trimmed.to_owned()));
+        drop(last);
+        (self.inner.report_error)(trimmed.to_owned());
+    }
+
+    fn has_barrier_waiting_for(&self, interest: &DomainInterest) -> bool {
+        self.inner.barriers.borrow().iter().any(|barrier| {
+            barrier
+                .required
+                .iter()
+                .any(|req| req.domain == interest.domain && req.group_key == interest.group_key)
+        })
+    }
+
     fn fail_generation(
         &self,
         generation: u64,
         desired: &BTreeMap<String, DomainInterest>,
         message: &str,
     ) {
+        let had_cached = desired
+            .values()
+            .any(|interest| self.entry(interest).has_data.get_untracked());
+        let has_active_barrier = !self.inner.barriers.borrow().is_empty();
         batch(|| {
             self.inner.subscription_error.set(message.to_owned());
-            (self.inner.report_error)(message.to_owned());
+            if had_cached && !has_active_barrier {
+                self.report_background_error(generation, message);
+            }
             for interest in desired.values() {
                 let entry = self.entry(interest);
                 entry.failed_generation.set(Some(generation));
@@ -860,7 +1046,7 @@ impl DomainStore {
         let generation = self.inner.generation.get();
         if entry.applied_generation.get_untracked() == generation as i64
             && entry.version.get_untracked() >= entry.target.get() as i64
-            && entry.raw.get_untracked().is_some()
+            && entry.has_data.get_untracked()
         {
             entry.phase.set(DomainPhase::Ready);
             self.check_barriers();
@@ -899,7 +1085,8 @@ impl DomainStore {
                     valid = false;
                 }
                 if valid {
-                    match res.and_then(|v| {
+                    match res.and_then(|mut v| {
+                        normalize_js_numbers(&mut v);
                         let proj: DomainProjection = serde_json::from_value(v)
                             .map_err(|_| "Invalid state query identity".to_owned())?;
                         if proj.generation != generation
@@ -919,35 +1106,67 @@ impl DomainStore {
                                 && proj.config_revision
                                     < store.inner.config_revision.get_untracked();
                             if !stale_rev && !stale_cfg {
+                                let had_cached = entry_done.has_data.get_untracked();
+                                let waiting_barrier =
+                                    store.has_barrier_waiting_for(&entry_done.interest);
                                 batch(|| {
-                                    if (proj.revision as i64) > entry_done.version.get_untracked()
-                                        || entry_done.raw.get_untracked().is_none()
+                                    let apply_res = if (proj.revision as i64)
+                                        > entry_done.version.get_untracked()
+                                        || !had_cached
                                     {
-                                        store.apply_entry(&entry_done, &proj);
-                                    }
-                                    if entry_done.observation.get_untracked() != proj.observation {
-                                        entry_done.observation.set(proj.observation.clone());
-                                    }
-                                    entry_done.version.set(proj.revision as i64);
-                                    entry_done.applied_generation.set(generation as i64);
-                                    entry_done.error.set(String::new());
-                                    entry_done.phase.set(DomainPhase::Ready);
-                                    let latest = store.inner.latest_revision.get_untracked();
-                                    if proj.revision > latest {
-                                        store.inner.latest_revision.set(proj.revision);
-                                    }
-                                    if proj.domain == DomainName::Config {
-                                        store.inner.config_revision.set(proj.config_revision);
+                                        store.apply_entry(&entry_done, &proj)
+                                    } else {
+                                        Ok(())
+                                    };
+                                    match apply_res {
+                                        Ok(()) => {
+                                            if entry_done.observation.get_untracked()
+                                                != proj.observation
+                                            {
+                                                entry_done
+                                                    .observation
+                                                    .set(proj.observation.clone());
+                                            }
+                                            entry_done.version.set(proj.revision as i64);
+                                            entry_done.applied_generation.set(generation as i64);
+                                            entry_done.error.set(String::new());
+                                            entry_done.phase.set(DomainPhase::Ready);
+                                            let latest =
+                                                store.inner.latest_revision.get_untracked();
+                                            if proj.revision > latest {
+                                                store.inner.latest_revision.set(proj.revision);
+                                            }
+                                            if proj.domain == DomainName::Config {
+                                                store
+                                                    .inner
+                                                    .config_revision
+                                                    .set(proj.config_revision);
+                                            }
+                                            *store.inner.last_reported_error.borrow_mut() = None;
+                                        }
+                                        Err(msg) => {
+                                            entry_done.failed_generation.set(Some(generation));
+                                            entry_done.phase.set(DomainPhase::Error);
+                                            entry_done.error.set(msg.clone());
+                                            if had_cached && !waiting_barrier {
+                                                store.report_background_error(generation, &msg);
+                                            }
+                                        }
                                     }
                                 });
                             }
                         }
                         Err(msg) => {
+                            let had_cached = entry_done.has_data.get_untracked();
+                            let waiting_barrier =
+                                store.has_barrier_waiting_for(&entry_done.interest);
                             batch(|| {
                                 entry_done.failed_generation.set(Some(generation));
                                 entry_done.phase.set(DomainPhase::Error);
                                 entry_done.error.set(msg.clone());
-                                (store.inner.report_error)(msg);
+                                if had_cached && !waiting_barrier {
+                                    store.report_background_error(generation, &msg);
+                                }
                             });
                         }
                     }
@@ -959,112 +1178,160 @@ impl DomainStore {
         );
     }
 
-    fn apply_entry(&self, entry: &DomainEntry, value: &DomainProjection) {
+    fn apply_entry(&self, entry: &DomainEntry, value: &DomainProjection) -> Result<(), String> {
+        let parse_err =
+            |e: serde_json::Error| format!("Invalid {} query payload: {e}", value.domain.as_str());
         if value.domain != DomainName::Profiles {
-            if entry.raw.get_untracked().as_ref() == Some(&value.data) {
-                return;
+            if entry.has_data.get_untracked()
+                && entry
+                    .raw
+                    .with_untracked(|prev| prev.as_ref() == Some(&value.data))
+            {
+                return Ok(());
             }
-            entry.raw.set(Some(value.data.clone()));
+            if !value.interest_is_default() && value.domain == DomainName::Proxies {
+                let parsed = serde_json::from_value::<ProxiesDomain>(value.data.clone())
+                    .map_err(parse_err)?;
+                entry.raw.set(Some(value.data.clone()));
+                if !entry.has_data.get_untracked() {
+                    entry.has_data.set(true);
+                }
+                entry.proxies_parsed.set(Some(parsed));
+                return Ok(());
+            }
             if value.interest_is_default() {
                 match value.domain {
                     DomainName::Config => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<ConfigDomain>(value.data.clone())
-                        {
-                            self.inner.config.set(Some(parsed));
+                        let parsed = serde_json::from_value::<ConfigDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.config.set(Some(parsed));
                     }
                     DomainName::Status => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<StatusDomain>(value.data.clone())
-                        {
-                            self.inner.status.set(Some(parsed));
+                        let parsed = serde_json::from_value::<StatusDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.status.set(Some(parsed));
                     }
                     DomainName::Summary => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<HomeSummary>(value.data.clone())
-                        {
-                            self.inner.summary.set(Some(parsed));
+                        let parsed = serde_json::from_value::<HomeSummary>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.summary.set(Some(parsed));
                     }
                     DomainName::Proxies => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<ProxiesDomain>(value.data.clone())
-                        {
-                            self.inner.proxies.set(Some(parsed));
+                        let parsed = serde_json::from_value::<ProxiesDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.proxies.set(Some(parsed));
                     }
                     DomainName::Rules => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<RulesDomain>(value.data.clone())
-                        {
-                            self.inner.rules.set(Some(parsed));
+                        let parsed = serde_json::from_value::<RulesDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.rules.set(Some(parsed));
                     }
                     DomainName::Providers => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<ProvidersDomain>(value.data.clone())
-                        {
-                            self.inner.providers.set(Some(parsed));
+                        let parsed = serde_json::from_value::<ProvidersDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.providers.set(Some(parsed));
                     }
                     DomainName::Geodata => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<GeodataDomain>(value.data.clone())
-                        {
-                            self.inner.geodata.set(Some(parsed));
+                        let parsed = serde_json::from_value::<GeodataDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.geodata.set(Some(parsed));
                     }
                     DomainName::Traffic => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<TrafficDetail>(value.data.clone())
-                        {
-                            self.inner.traffic.set(Some(parsed));
+                        let parsed = serde_json::from_value::<TrafficDetail>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.traffic.set(Some(parsed));
                     }
                     DomainName::Connections => {
-                        if let Ok(parsed) =
+                        let parsed =
                             serde_json::from_value::<ConnectionsDomain>(value.data.clone())
-                        {
-                            self.inner.connections.set(Some(parsed));
+                                .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.connections.set(Some(parsed));
                     }
                     DomainName::Requests => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<RequestsDomain>(value.data.clone())
-                        {
-                            self.inner.requests.set(Some(parsed));
+                        let parsed = serde_json::from_value::<RequestsDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.requests.set(Some(parsed));
                     }
                     DomainName::Logs => {
-                        if let Ok(parsed) = serde_json::from_value::<LogsDomain>(value.data.clone())
-                        {
-                            self.inner.logs.set(Some(parsed));
+                        let parsed = serde_json::from_value::<LogsDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.logs.set(Some(parsed));
                     }
                     DomainName::Dns => {
-                        if let Ok(parsed) = serde_json::from_value::<DnsDomain>(value.data.clone())
-                        {
-                            self.inner.dns.set(Some(parsed));
+                        let parsed = serde_json::from_value::<DnsDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.dns.set(Some(parsed));
                     }
                     DomainName::About => {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<AboutDomain>(value.data.clone())
-                        {
-                            self.inner.about.set(Some(parsed));
+                        let parsed = serde_json::from_value::<AboutDomain>(value.data.clone())
+                            .map_err(parse_err)?;
+                        entry.raw.set(Some(value.data.clone()));
+                        if !entry.has_data.get_untracked() {
+                            entry.has_data.set(true);
                         }
+                        self.inner.about.set(Some(parsed));
                     }
                     DomainName::Profiles => unreachable!(),
                 }
+            } else {
+                entry.raw.set(Some(value.data.clone()));
+                if !entry.has_data.get_untracked() {
+                    entry.has_data.set(true);
+                }
             }
-            return;
+            return Ok(());
         }
 
-        let Ok(parsed) = serde_json::from_value::<ProfilesDomain>(value.data.clone()) else {
-            return;
-        };
+        let parsed =
+            serde_json::from_value::<ProfilesDomain>(value.data.clone()).map_err(parse_err)?;
         let mut usage_map: BTreeMap<String, ProfileUsage> = BTreeMap::new();
         for p in &parsed.profiles {
             usage_map.insert(
@@ -1075,17 +1342,37 @@ impl DomainStore {
                 },
             );
         }
-        self.inner.profile_usage.set(usage_map);
-        if self.inner.profiles_config_revision.get() == value.config_revision as i64
-            && entry.raw.get_untracked().is_some()
+        if self
+            .inner
+            .profile_usage
+            .with_untracked(|old| old != &usage_map)
         {
-            return;
+            self.inner.profile_usage.set(usage_map);
+        }
+        // Local traffic counters tick independently of the provider's quota.
+        // A refreshed quota can also arrive without a config revision change.
+        if self.inner.profiles_config_revision.get() == value.config_revision as i64
+            && entry.has_data.get_untracked()
+            && self.with_profiles_untracked(|previous| {
+                previous.is_some_and(|old| {
+                    old.profiles.len() == parsed.profiles.len()
+                        && old.profiles.iter().zip(&parsed.profiles).all(|(a, b)| {
+                            a.id == b.id && a.subscription_user_info == b.subscription_user_info
+                        })
+                })
+            })
+        {
+            return Ok(());
         }
         self.inner
             .profiles_config_revision
             .set(value.config_revision as i64);
         entry.raw.set(Some(value.data.clone()));
+        if !entry.has_data.get_untracked() {
+            entry.has_data.set(true);
+        }
         self.inner.profiles.set(Some(parsed));
+        Ok(())
     }
 
     fn check_barriers(&self) {
@@ -1113,7 +1400,7 @@ impl DomainStore {
                     failure = if e.is_empty() { sub_err.clone() } else { e };
                     break;
                 }
-                if !self.fresh(&[entry.interest.clone()])
+                if !self.fresh(std::slice::from_ref(&entry.interest))
                     || entry.version.get_untracked() < req.revision as i64
                 {
                     pending = true;

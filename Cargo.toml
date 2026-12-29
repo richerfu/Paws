@@ -26,7 +26,7 @@ paws_engine = { path = "crates/paws_engine" }
 paws_engine_meow = { path = "crates/paws_engine_meow" }
 paws_engine_go = { path = "crates/paws_engine_go" }
 
-# NSH HarmonyOS UI (`ui/rust` + `nsh-platform-harmonyos 0.8.0`) is built by
+# NSH HarmonyOS UI (`ui/rust` + `nsh-platform-harmonyos 0.11.0`) is built by
 # scripts/build-nsh-ohos.sh. This workspace contains the Rust application bridge.
 ohos-ashmem-binding = "0.1.0"
 ohos-hilog-binding = "0.2.3"

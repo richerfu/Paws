@@ -1,3 +1,4 @@
+use crate::ui::surface::focus_ring;
 use nsh_core::prelude::*;
 
 use crate::locale::{bytes_u64, is_chinese};
@@ -115,31 +116,48 @@ pub fn format_route_chain(connection: &Connection) -> String {
     "DIRECT".to_owned()
 }
 
-pub fn activity_table_header(
+/// Header and rows must drop the same columns as an inspector takes space.
+/// Always reserve the last column for the close button or request time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ActivityColumns {
     history: bool,
-    prefs: &Preferences,
-    show_rule: bool,
-    show_traffic: bool,
-) -> AnyElement {
+    route: bool,
+    traffic: bool,
+    rule: bool,
+}
+
+impl ActivityColumns {
+    pub fn for_width(width: f32, history: bool) -> Self {
+        Self {
+            history,
+            route: width >= 440.0,
+            traffic: width >= 560.0,
+            rule: width >= 760.0,
+        }
+    }
+}
+
+pub fn activity_table_header(prefs: &Preferences, columns: ActivityColumns) -> AnyElement {
+    let history = columns.history;
     let zh = is_chinese(prefs);
     let mut row = view()
         .test_id("activity-table-header")
         .w_full()
         .flex_row()
         .items_center()
-        .min_h(px(30.0))
+        .min_h(px(32.0))
         .px(px(spacing::SM))
         .gap(px(spacing::SM))
         .border_b_1()
         .border_color(Palette::LINE)
         .bg(Palette::SOFT)
-        .child(view().flex_1().min_w(px(140.0)).child(header_cell(if zh {
+        .child(view().flex_1().min_w_0().child(header_cell(if zh {
             "目标"
         } else {
             "Destination"
         })));
 
-    if show_rule {
+    if columns.rule {
         row = row.child(
             view()
                 .w(px(if history { 150.0 } else { 170.0 }))
@@ -147,13 +165,15 @@ pub fn activity_table_header(
         );
     }
 
-    row = row.child(
-        view()
-            .w(px(if history { 140.0 } else { 150.0 }))
-            .child(header_cell(if zh { "出口" } else { "Route" })),
-    );
+    if columns.route {
+        row = row.child(
+            view()
+                .w(px(if history { 140.0 } else { 150.0 }))
+                .child(header_cell(if zh { "出口" } else { "Route" })),
+        );
+    }
 
-    if show_traffic {
+    if columns.traffic {
         row = row.child(
             view()
                 .w(px(120.0))
@@ -186,7 +206,7 @@ pub fn activity_table_header(
 fn header_cell(label: &str) -> AnyElement {
     text(label.to_owned())
         .number_of_lines(1)
-        .text_size(px(11.0))
+        .text_size(px(font_xs()))
         .line_height(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(Palette::MUTED)
@@ -195,14 +215,14 @@ fn header_cell(label: &str) -> AnyElement {
 
 pub fn activity_table_row(
     connection: &Connection,
-    history: bool,
     prefs: &Preferences,
     divider: bool,
-    show_rule: bool,
-    show_traffic: bool,
+    columns: ActivityColumns,
+    selected: bool,
     on_open: impl Fn() + 'static,
     on_close: Option<Box<dyn Fn()>>,
 ) -> AnyElement {
+    let history = columns.history;
     let zh = is_chinese(prefs);
     let host = if !connection.host.is_empty() {
         connection.host.clone()
@@ -249,7 +269,7 @@ pub fn activity_table_row(
         .test_id(&format!("activity-table-destination-{}", connection.id))
         .label(host.clone())
         .flex_1()
-        .min_w(px(140.0))
+        .min_w_0()
         .gap(px(2.0))
         .child(
             text(host.clone())
@@ -262,32 +282,43 @@ pub fn activity_table_row(
         .child(
             text(meta)
                 .number_of_lines(1)
-                .text_size(px(11.0))
+                .text_size(px(font_xs()))
                 .line_height(px(15.0))
                 .tabular_nums()
                 .text_color(Palette::MUTED),
         );
 
-    let mut row = view()
+    let mut row = nsh_base::button()
         .test_id(&format!("activity-table-row-{}", connection.id))
-        .role(AccessibilityRole::Button)
-        .label(host)
+        .focus_visible(focus_ring)
+        .accessibility_label(host)
+        .bg(if selected {
+            Palette::accent_fill()
+        } else {
+            AdaptiveColor::TRANSPARENT
+        })
         .w_full()
         .flex_row()
         .items_center()
-        .min_h(px(46.0))
+        .min_h(px(40.0))
         .px(px(spacing::SM))
-        .py(px(6.0))
+        .py(px(spacing::XXS))
         .gap(px(spacing::SM))
-        .hover(|s| s.bg(Palette::hover()))
+        .hover(move |s| {
+            s.bg(if selected {
+                Palette::accent_fill()
+            } else {
+                Palette::hover()
+            })
+        })
         .active(|s| s.bg(Palette::SOFT))
-        .on_press(move || on_open());
+        .on_press(on_open);
     if divider {
         row = row.border_b_1().border_color(Palette::LINE);
     }
     row = row.child(dest_col);
 
-    if show_rule {
+    if columns.rule {
         row = row.child(
             view().w(px(if history { 150.0 } else { 170.0 })).child(
                 text(rule_str)
@@ -299,20 +330,22 @@ pub fn activity_table_row(
         );
     }
 
-    row = row.child(
-        view()
-            .w(px(if history { 140.0 } else { 150.0 }))
-            .label(chain.clone())
-            .child(
-                text(chain)
-                    .number_of_lines(1)
-                    .text_size(px(font_xs()))
-                    .line_height(px(16.0))
-                    .text_color(Palette::TEXT),
-            ),
-    );
+    if columns.route {
+        row = row.child(
+            view()
+                .w(px(if history { 140.0 } else { 150.0 }))
+                .label(chain.clone())
+                .child(
+                    text(chain)
+                        .number_of_lines(1)
+                        .text_size(px(font_xs()))
+                        .line_height(px(16.0))
+                        .text_color(Palette::TEXT),
+                ),
+        );
+    }
 
-    if show_traffic {
+    if columns.traffic {
         let mut cell = view().w(px(120.0)).items_end();
         if history {
             let tone = history_status_tone(connection);
@@ -328,7 +361,7 @@ pub fn activity_table_row(
                     .bg(sc.background)
                     .child(
                         text(lbl)
-                            .text_size(px(11.0))
+                            .text_size(px(font_xs()))
                             .line_height(px(15.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(sc.text),
@@ -340,7 +373,7 @@ pub fn activity_table_row(
             cell = cell.child(
                 text(format!("↓ {dl_str}  ↑ {ul_str}"))
                     .number_of_lines(1)
-                    .text_size(px(11.0))
+                    .text_size(px(font_xs()))
                     .line_height(px(16.0))
                     .tabular_nums()
                     .text_color(Palette::MUTED),
@@ -362,28 +395,28 @@ pub fn activity_table_row(
                 connection.started_at.as_deref().unwrap_or(""),
             ))
             .number_of_lines(1)
-            .text_size(px(11.0))
+            .text_size(px(font_xs()))
             .line_height(px(15.0))
             .tabular_nums()
-            .text_color(Palette::FAINT),
+            .text_color(Palette::MUTED),
         );
     } else if let Some(close_cb) = on_close {
         action_col = action_col.child(
-            view()
+            nsh_base::button()
                 .test_id(&format!("close-connection-{}", connection.id))
-                .role(AccessibilityRole::Button)
-                .label(if zh {
+                .focus_visible(focus_ring)
+                .accessibility_label(if zh {
                     "断开连接"
                 } else {
                     "Close connection"
                 })
-                .w(px(26.0))
-                .h(px(26.0))
+                .size(px(super::tokens::control_icon()))
                 .rounded(px(radius_sm()))
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(Palette::SOFT))
-                .on_press(move || close_cb())
+                .hover(|s| s.bg(Palette::hover()))
+                .active(|s| s.bg(Palette::SOFT))
+                .on_press(close_cb)
                 .child(icon(IconName::X, 14.0, Palette::MUTED)),
         );
     }

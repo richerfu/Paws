@@ -71,7 +71,7 @@ class SignExistingTests(unittest.TestCase):
                 'libfixture.so': build.native_library_info(native),
                 'libnsh_platform_harmonyos.so': build.native_library_info(nsh_native),
             },
-            'uiRuntime': {'hostModel': 'pure-rust-nsh-0.8', 'pawsUi': {'worktreeSha256': 'd' * 64}}}
+            'uiRuntime': {'hostModel': 'pure-rust-nsh-0.11', 'pawsUi': {'worktreeSha256': 'd' * 64}}}
         build.attach_hap_provenance(self.previous, self.unsigned)
         self.manifest_path = self.dist / 'Paws-build-manifest.json'
         self.manifest_path.write_text(json.dumps(self.previous, indent=2) + '\n')

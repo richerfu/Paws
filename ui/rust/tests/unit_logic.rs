@@ -3,10 +3,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use nsh_base::editor::{EditorHighlighter, EditorTextEdit, EditorToken};
-use nsh_core::element::{Component, IntoElement, NoEvent, Root, Scope, view};
+use nsh_core::element::{Component, IntoElement, NoEvent, ParentElement, Root, Scope, view};
 use nsh_engine::EngineConfig;
 use nsh_testing::Headless;
 use paws_nsh::about::ABOUT_LINKS;
+use paws_nsh::client::CoreClient;
 use paws_nsh::connection_state::{ConnectionState, PendingOperation, connection_state};
 use paws_nsh::converter_draft::ConverterDraft;
 use paws_nsh::converter_options::{CLIENT_TYPES, REMOTE_CONFIGS};
@@ -16,8 +17,8 @@ use paws_nsh::layout::workspace_layout;
 use paws_nsh::locale::{bytes, bytes_u64, format_rate, includes, is_chinese, timestamp};
 use paws_nsh::model::{
     Connection, DomainInterest, DomainName, DomainProjection, DomainRevision, GeodataFile,
-    LogEntry, Preferences, Profile, Provider, Proxy, ProxyGroup, Rule, StateBarrier, StateChanged,
-    VpnAction,
+    LogEntry, Preferences, Profile, ProfilesDomain, Provider, Proxy, ProxyGroup, Rule,
+    StateBarrier, StateChanged, StatusDomain, VpnAction, normalize_js_numbers,
 };
 use paws_nsh::proxy_groups::{
     GroupSelectionMode, effective_group_leaf, group_members, group_selection_mode,
@@ -264,9 +265,11 @@ fn proxy_group_resolution_and_summary() {
 
 #[test]
 fn query_matching_and_locale_helpers() {
-    let mut prefs = Preferences::default();
-    prefs.language = "system".into();
-    prefs.system_locale = "zh-Hans-CN".into();
+    let mut prefs = Preferences {
+        language: "system".into(),
+        system_locale: "zh-Hans-CN".into(),
+        ..Default::default()
+    };
     assert!(is_chinese(&prefs));
     prefs.language = "en".into();
     assert!(!is_chinese(&prefs));
@@ -524,4 +527,515 @@ fn domain_store_seed_lease_and_barrier_work() {
     let res = RESULT.lock().unwrap().take().unwrap();
     let _: Arc<()> = Arc::new(());
     res.unwrap();
+}
+
+#[test]
+fn domain_store_reports_only_cached_background_errors_with_dedup() {
+    static RESULT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+    *RESULT.lock().unwrap() = None;
+
+    struct ErrorReportingProbe;
+    impl Component for ErrorReportingProbe {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            let errs: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+            let errs_c = errs.clone();
+            let store = DomainStore::new(
+                nsh_core::prelude::Owner::current(),
+                move |msg| errs_c.borrow_mut().push(msg),
+                5_000,
+            );
+
+            // Seed Config (cached) while leaving Rules uncached.
+            store.seed(&[DomainProjection {
+                domain: DomainName::Config,
+                group_key: None,
+                generation: 0,
+                revision: 1,
+                config_revision: 1,
+                data: json!({
+                    "activeProfile": "p1",
+                    "mode": "rule",
+                    "vpnOptions": {},
+                    "controllerAccess": {},
+                    "networkPorts": {}
+                }),
+                observation: None,
+            }]);
+
+            let errs_after = errs.clone();
+            store.set_sender(move |cmd, payload, cb| {
+                let gen_id = payload
+                    .get("generation")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1);
+                if cmd == "state.subscribe" {
+                    cb(Ok(json!({
+                        "generation": gen_id,
+                        "revision": 2,
+                        "changes": [
+                            { "domain": "config", "revision": 2 },
+                            { "domain": "rules", "revision": 2 }
+                        ]
+                    })));
+                } else {
+                    let dom = payload.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+                    if dom == "rules" {
+                        cb(Err("uncached rules failed".to_owned()));
+                    } else if dom == "config" {
+                        cb(Err("cached refresh failed".to_owned()));
+                    } else {
+                        cb(Err("ignored".to_owned()));
+                    }
+                }
+            });
+
+            store.set_page_domains(&[DomainName::Rules]);
+            store.connect();
+
+            let done = nsh_core::prelude::signal(false);
+            let store_check = store.clone();
+            let _h =
+                nsh_core::prelude::set_timeout(std::time::Duration::from_millis(20), move || {
+                    // Retry the same failing cached domain in the same generation -> must deduplicate.
+                    store_check.retry_domains(&[DomainName::Config]);
+                    let list = errs_after.borrow().clone();
+                    let rules_err = store_check.error_domains(&[DomainName::Rules]);
+                    store_check.dispose();
+                    *RESULT.lock().unwrap() = Some(if rules_err != "uncached rules failed" {
+                        Err(format!("expected rules domain error, got: {rules_err:?}"))
+                    } else if list != vec!["cached refresh failed".to_owned()] {
+                        Err(format!(
+                            "expected single deduplicated background error, got: {list:?}"
+                        ))
+                    } else {
+                        Ok(())
+                    });
+                    done.set(true);
+                });
+
+            view().child(nsh_core::prelude::when(
+                move || done.get(),
+                || nsh_core::prelude::text("probe-done"),
+            ))
+        }
+    }
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<ErrorReportingProbe>()))
+        .expect("start error reporting probe");
+    app.wait_for("probe-done").expect("probe should finish");
+    RESULT.lock().unwrap().take().unwrap().unwrap();
+}
+
+#[test]
+fn warning_seq_does_not_stay_poisoned_after_earlier_warning() {
+    static RESULT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+    *RESULT.lock().unwrap() = None;
+
+    struct WarningSeqProbe;
+    impl Component for WarningSeqProbe {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            let client = CoreClient::new();
+            let done = nsh_core::prelude::signal(false);
+
+            // Emit an earlier warning so `has_warning()` stays true.
+            client.push_warning("Earlier transient warning");
+            let seq_after_first = client.warning_seq();
+
+            let c_task = client.clone();
+            client.spawn_task(async move {
+                let res = c_task
+                    .run_raw("test.ok", json!({}), Some("Saved successfully".to_owned()))
+                    .await;
+                let cancelled: Option<Option<paws_nsh::model::ImportedFile>> = c_task
+                    .run_typed("platform.importFile", json!({}), None)
+                    .await;
+
+                let notice = c_task.notice_signal().get_untracked().1;
+                let err = c_task.error_text();
+                let still_has_warning = c_task.has_warning();
+                let seq_after_run = c_task.warning_seq();
+
+                *RESULT.lock().unwrap() = Some(if !still_has_warning || seq_after_first == 0 {
+                    Err("expected earlier warning to remain recorded".to_owned())
+                } else if seq_after_run != seq_after_first {
+                    Err(format!(
+                        "unexpected warning_seq bump: {seq_after_first} -> {seq_after_run}"
+                    ))
+                } else if res.is_none() {
+                    Err(format!("expected test.ok run_raw to succeed, err={err:?}"))
+                } else if notice != "Saved successfully" {
+                    Err(format!(
+                        "expected notice after prior warning, got: {notice:?}"
+                    ))
+                } else if cancelled != Some(None) {
+                    Err(format!(
+                        "expected null importFile to decode as Some(None), got: {cancelled:?}"
+                    ))
+                } else if !err.is_empty() {
+                    Err(format!(
+                        "expected zero error after cancelled importFile, got: {err:?}"
+                    ))
+                } else {
+                    Ok(())
+                });
+                done.set(true);
+            });
+
+            view().child(nsh_core::prelude::when(
+                move || done.get(),
+                || nsh_core::prelude::text("warning-seq-done"),
+            ))
+        }
+    }
+
+    let channel = nsh_engine::HostChannel::new();
+    channel.handle("core.init", |call| {
+        call.resolve(json!({ "preferences": null, "initialDomains": [] }));
+    });
+    channel.handle("core.command", |call| {
+        let req_id = call.data().get("id").and_then(|v| v.as_u64()).unwrap_or(1);
+        call.resolve(json!({
+            "id": req_id,
+            "ok": true,
+            "data": null,
+            "barrier": null
+        }));
+    });
+
+    let mut cfg = EngineConfig::new(
+        Root::of::<WarningSeqProbe>().capabilities_json(paws_nsh::CAPABILITIES_JSON),
+    );
+    cfg.host = channel;
+    let mut app = Headless::start(cfg).expect("start warning seq probe");
+    app.wait_for("warning-seq-done")
+        .expect("warning seq probe should finish");
+    RESULT.lock().unwrap().take().unwrap().unwrap();
+}
+
+#[test]
+fn normalize_js_numbers_and_domain_store_strict_typed_deserialization() {
+    // 1. Direct unit check: napi-ohos encodes JS ints > u32::MAX as f64 JSON numbers.
+    let mut status_val = json!({
+        "vpnRunning": true,
+        "vpnLifecycle": "connected",
+        "vpnConnectedAt": serde_json::Number::from_f64(1_798_516_325_231.0).unwrap(),
+        "networkProtected": true,
+        "engineLoaded": true,
+        "activeEngine": "mihomo"
+    });
+    assert!(
+        serde_json::from_value::<StatusDomain>(status_val.clone()).is_err(),
+        "raw float vpnConnectedAt should fail strict u64 deserialization before normalization"
+    );
+    normalize_js_numbers(&mut status_val);
+    let parsed_status: StatusDomain =
+        serde_json::from_value(status_val).expect("normalized StatusDomain should deserialize");
+    assert_eq!(parsed_status.vpn_lifecycle, "connected");
+    assert_eq!(parsed_status.vpn_connected_at, Some(1_798_516_325_231));
+
+    let mut profiles_val = json!({
+        "profiles": [
+            {
+                "id": "p1",
+                "name": "Large Quota",
+                "source": "https://example.com/sub",
+                "active": true,
+                "uploadBytes": serde_json::Number::from_f64(5_368_709_120.0).unwrap(),
+                "downloadBytes": serde_json::Number::from_f64(10_737_418_240.0).unwrap(),
+                "subscriptionUserInfo": {
+                    "uploadBytes": serde_json::Number::from_f64(5_368_709_120.0).unwrap(),
+                    "downloadBytes": serde_json::Number::from_f64(10_737_418_240.0).unwrap(),
+                    "totalBytes": serde_json::Number::from_f64(214_748_364_800.0).unwrap()
+                }
+            }
+        ]
+    });
+    assert!(
+        serde_json::from_value::<ProfilesDomain>(profiles_val.clone()).is_err(),
+        "raw float totalBytes should fail strict u64 deserialization before normalization"
+    );
+    normalize_js_numbers(&mut profiles_val);
+    let parsed_profiles: ProfilesDomain =
+        serde_json::from_value(profiles_val).expect("normalized ProfilesDomain should deserialize");
+    assert_eq!(parsed_profiles.profiles[0].upload_bytes, 5_368_709_120);
+    assert_eq!(
+        parsed_profiles.profiles[0]
+            .subscription_user_info
+            .as_ref()
+            .and_then(|u| u.total_bytes),
+        Some(214_748_364_800)
+    );
+
+    // Non-integral floats stay floating-point, while negative safe-int floats normalize to i64.
+    let mut mixed = json!({
+        "rate": serde_json::Number::from_f64(12.5).unwrap(),
+        "neg": serde_json::Number::from_f64(-9_007_199_254_740_991.0).unwrap()
+    });
+    normalize_js_numbers(&mut mixed);
+    assert_eq!(mixed["rate"].as_f64(), Some(12.5));
+    assert_eq!(mixed["neg"].as_i64(), Some(-9_007_199_254_740_991));
+
+    // 2. DomainStore::seed normalizes float JS numbers and query_entry fails cleanly on invalid typed payloads.
+    static RESULT: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+    *RESULT.lock().unwrap() = None;
+
+    struct StrictDecodeProbe;
+    impl Component for StrictDecodeProbe {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            let store = DomainStore::new(nsh_core::prelude::Owner::current(), |_| {}, 5_000);
+            store.seed(&[DomainProjection {
+                domain: DomainName::Profiles,
+                group_key: None,
+                generation: 0,
+                revision: 1,
+                config_revision: 1,
+                data: json!({
+                    "profiles": [{
+                        "id": "p-big",
+                        "name": "Big",
+                        "source": "https://example.com",
+                        "active": true,
+                        "subscriptionUserInfo": {
+                            "totalBytes": serde_json::Number::from_f64(214_748_364_800.0).unwrap()
+                        }
+                    }]
+                }),
+                observation: None,
+            }]);
+
+            let seeded_ok = store
+                .profiles()
+                .and_then(|d| d.profiles.into_iter().next())
+                .and_then(|p| p.subscription_user_info)
+                .and_then(|u| u.total_bytes)
+                == Some(214_748_364_800);
+
+            store.set_sender(move |cmd, payload, cb| {
+                let gen_id = payload
+                    .get("generation")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1);
+                if cmd == "state.subscribe" {
+                    cb(Ok(json!({
+                        "generation": gen_id,
+                        "revision": 2,
+                        "changes": [
+                            { "domain": "status", "revision": 2 }
+                        ]
+                    })));
+                } else {
+                    cb(Ok(json!({
+                        "domain": "status",
+                        "groupKey": null,
+                        "generation": gen_id,
+                        "revision": 2,
+                        "configRevision": 1,
+                        "data": {
+                            "vpnSessionId": "s-1",
+                            "vpnLifecycle": "connected",
+                            "engineLoaded": true,
+                            "activeEngine": "mihomo",
+                            "running": true,
+                            "vpnRunning": true,
+                            "networkProtected": true,
+                            "networkProtectError": null,
+                            "controllerRunning": true,
+                            "controllerAddr": "127.0.0.1:9090",
+                            "exitLocation": { "ip": 12345 }
+                        },
+                        "observation": null
+                    })));
+                }
+            });
+            store.set_page_domains(&[DomainName::Status]);
+            store.connect();
+
+            let done = nsh_core::prelude::signal(false);
+            let store_chk = store.clone();
+            let _h =
+                nsh_core::prelude::set_timeout(std::time::Duration::from_millis(20), move || {
+                    let has_status = store_chk.has_untracked(&[DomainName::Status]);
+                    let status_err = store_chk.error_domains(&[DomainName::Status]);
+                    store_chk.dispose();
+                    *RESULT.lock().unwrap() = Some(if !seeded_ok {
+                        Err("DomainStore::seed failed to normalize float totalBytes".to_owned())
+                    } else if has_status {
+                        Err(
+                            "DomainStore should not mark invalid typed Status payload as has_data"
+                                .to_owned(),
+                        )
+                    } else if !status_err.contains("Invalid status query payload") {
+                        Err(format!(
+                            "expected strict typed decode error for status, got: {status_err:?}"
+                        ))
+                    } else {
+                        Ok(())
+                    });
+                    done.set(true);
+                });
+
+            view().child(nsh_core::prelude::when(
+                move || done.get(),
+                || nsh_core::prelude::text("strict-decode-done"),
+            ))
+        }
+    }
+
+    let mut app = Headless::start(EngineConfig::new(Root::of::<StrictDecodeProbe>()))
+        .expect("start strict decode probe");
+    app.wait_for("strict-decode-done")
+        .expect("strict decode probe should finish");
+    RESULT.lock().unwrap().take().unwrap().unwrap();
+}
+
+#[test]
+fn vpn_wire_collections_default_to_absent_not_null() {
+    // Both engines.decision and settings.vpn are decoded by the core as
+    // Vec / BTreeMap with serde defaults. Null bypasses those defaults.
+    let mut opts = paws_nsh::model::VpnOptions::default();
+    let minimal = serde_json::to_value(&opts).unwrap();
+    for key in [
+        "trustedApplications",
+        "blockedApplications",
+        "dnsFallbacks",
+        "dnsNameserverPolicy",
+    ] {
+        assert!(minimal.get(key).is_none(), "{key}");
+    }
+    opts.trusted_applications = Some(Vec::new());
+    opts.blocked_applications = Some(vec!["example.app".to_owned()]);
+    let explicit = serde_json::to_value(&opts).unwrap();
+    assert_eq!(explicit["trustedApplications"], serde_json::json!([]));
+    assert_eq!(
+        explicit["blockedApplications"],
+        serde_json::json!(["example.app"])
+    );
+}
+
+#[test]
+fn appearance_radio_group_handles_tab_and_arrows() {
+    struct ThemePicker;
+    impl Component for ThemePicker {
+        type Props = ();
+        type Event = NoEvent;
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            use paws_nsh::ui::controls::{ChoiceOption, radio_group};
+            let theme = nsh_core::prelude::signal("system".to_owned());
+            radio_group(
+                "Theme".to_owned(),
+                vec![
+                    ChoiceOption::simple("system", "System"),
+                    ChoiceOption::simple("dark", "Dark"),
+                ],
+                move || theme.get(),
+                move |v| theme.set(v),
+                true,
+                Some("theme"),
+            )
+        }
+    }
+    let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<ThemePicker>());
+    cfg.environment.os = nsh_core::platform::Os::Linux;
+    cfg.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let mut app = Headless::start(cfg).unwrap();
+    app.wait_for("id:theme-system").unwrap();
+    app.press_key("tab").unwrap();
+    for (key, id) in [("down", "id:theme-dark"), ("up", "id:theme-system")] {
+        app.press_key(key).unwrap();
+        assert_eq!(
+            app.screen().accessibility_state(id).unwrap().checked,
+            Some(nsh_core::Checked::True)
+        );
+    }
+}
+
+#[test]
+fn busy_controls_retain_geometry_and_use_native_motion_unless_reduced() {
+    use nsh_core::{MountItem, transition};
+    use paws_nsh::ui::controls::{
+        ActionKind, ActionProps, IconBtnProps, action_button, icon_button,
+    };
+    use paws_nsh::ui::icons::IconName;
+
+    struct Actions;
+    impl Component for Actions {
+        type Props = ();
+        type Event = NoEvent;
+        fn view(_: (), _: Scope<Self::Event>) -> impl IntoElement {
+            use nsh_core::prelude::*;
+            let mut root = view().items_start();
+            for loading in [false, true] {
+                let state = if loading { "busy" } else { "ready" };
+                root = root
+                    .child(action_button(ActionProps {
+                        id: Some(format!("save-{state}")),
+                        label: "Save".into(),
+                        icon: Some(IconName::Save),
+                        kind: ActionKind::Primary,
+                        loading,
+                        ..Default::default()
+                    }))
+                    .child(icon_button(IconBtnProps {
+                        id: Some(format!("refresh-{state}")),
+                        icon: IconName::RefreshCw,
+                        label: "Refresh".into(),
+                        large: false,
+                        loading,
+                        disabled: false,
+                        on_press: Rc::new(|| {}),
+                    }));
+            }
+            root
+        }
+    }
+    for reduced in [false, true] {
+        let mut cfg = EngineConfig::new(Root::of::<Actions>());
+        cfg.environment.reduce_motion = reduced;
+        let mut app = Headless::start(cfg).unwrap();
+        let mut spins = Vec::new();
+        while let Some(batch) = app.next_batch(std::time::Duration::from_secs(1)) {
+            for item in batch.items {
+                if let MountItem::ViewStyle { style, .. } = item
+                    && style.animation.is_some()
+                {
+                    spins.push(style);
+                }
+            }
+            if app.screen().matches("id:refresh-busy").unwrap() {
+                break;
+            }
+        }
+        for action in ["save", "refresh"] {
+            let ready = format!("id:{action}-ready");
+            let busy = format!("id:{action}-busy");
+            let size = |id: &str| app.screen().layout(id).unwrap().unwrap().bounds.size;
+            assert_eq!(size(&ready), size(&busy));
+            let state = app.screen().accessibility_state(&busy).unwrap();
+            assert!(state.disabled && state.busy);
+            assert_eq!(
+                app.screen().view_style(&busy).unwrap().unwrap().opacity,
+                1.0
+            );
+        }
+        assert_eq!(spins.len(), if reduced { 0 } else { 2 });
+        for mut style in spins {
+            let mut live = transition::Live::default();
+            live.restyle(transition::restyle(&Default::default(), &mut style, false).unwrap());
+            let mut frame = Default::default();
+            for (ms, degrees) in [(0., 0.), (200., 90.), (400., 180.), (1000., 90.)] {
+                live.step(ms, &mut frame, &mut style);
+                let angle = live.extra().unwrap_or_default().rotate.0.to_degrees();
+                assert!((angle - degrees).abs() < 1., "time={ms}, angle={angle}");
+            }
+        }
+    }
 }

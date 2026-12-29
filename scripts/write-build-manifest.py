@@ -291,7 +291,7 @@ def build_manifest(root, hap_mode, native_profile, environment=None):
         try:
             sources = json.loads((root / 'target/ohos/nsh-source-inputs.json').read_text())
             if (sources.get('format') != 'Paws-nsh-inputs-v2'
-                    or sources.get('hostModel') != 'pure-rust-nsh-0.8'):
+                    or sources.get('hostModel') != 'pure-rust-nsh-0.11'):
                 raise ValueError()
             harmonyos = sources['harmonyos']
             nsh_core = sources['nshCore']

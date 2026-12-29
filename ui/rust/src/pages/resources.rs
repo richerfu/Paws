@@ -1,6 +1,9 @@
+use crate::ui::surface::focus_ring;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,20 +18,20 @@ use crate::ui::context::{
     current_route_owner, use_app, use_draft_guard, use_layout, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, DialogProps, FieldProps, IconBtnProps, ObjectCommand, TabOption,
-    action_button, action_row, dialog_modal, icon_button, object_menu, search_field,
-    segmented_tabs, text_field,
+    ActionKind, ActionProps, DialogProps, FieldProps, IconBtnProps, ObjectCommand, SegmentWidth,
+    TabOption, action_button, action_row, dialog_modal, icon_button, item_menu_state, object_menu,
+    search_field, segmented_tabs, text_field,
 };
 use crate::ui::icons::{IconName, icon};
 use crate::ui::manual_rule::{ManualRuleContext, manual_rule_dialog};
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{
     FinishKind, apply_finish, badge, card, code_block, detail_row, empty_state, hint_text,
-    icon_tile, spinner_view,
+    icon_tile, icon_tile_with, spinner_view,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, control_height, font_note, font_section, font_sm, radius_card, radius_lg,
-    radius_sm,
+    Palette, StatusTone, control_height, font_note, font_section, font_sm, font_xs, radius_card,
+    radius_lg, radius_sm,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -97,7 +100,7 @@ fn provider_details_view(
             rows.push(detail_row(
                 None,
                 ui.t("运行规则数", "Runtime rule count"),
-                &cnt.to_string(),
+                cnt.to_string(),
                 None,
                 false,
                 false,
@@ -109,7 +112,7 @@ fn provider_details_view(
             rows.push(detail_row(
                 None,
                 ui.t("内核更新时间", "Engine update time"),
-                &timestamp(Some(ua)),
+                timestamp(Some(ua)),
                 None,
                 false,
                 false,
@@ -180,7 +183,7 @@ fn provider_details_view(
         rows.push(detail_row(
             None,
             ui.t("刷新间隔", "Refresh interval"),
-            &format!("{sec} s"),
+            format!("{sec} s"),
             None,
             false,
             false,
@@ -253,7 +256,7 @@ fn provider_details_view(
         rows.push(detail_row(
             None,
             ui.t("成员健康", "Member health"),
-            &format!(
+            format!(
                 "{} {avail_c} · {} {unavail_c} · {} {untested_c}",
                 ui.t("可用", "Available"),
                 ui.t("不可用", "Unavailable"),
@@ -281,14 +284,15 @@ fn provider_details_view(
 }
 
 fn rule_row_view(
+    menu_open: Signal<bool>,
     ui: &AppContext,
     rule: &Rule,
     total_rules: usize,
     busy: bool,
-    config_rev: u64,
     on_move: Rc<dyn Fn(String, isize)>,
     on_details: Rc<dyn Fn(Rule)>,
 ) -> AnyElement {
+    let config_rev = ui.client.config_revision();
     let readonly = rule.source == "profile-yaml";
     let ui_cp = ui.clone();
     let line_cp = rule.line.clone();
@@ -318,7 +322,7 @@ fn rule_row_view(
             label: ui.tr("规则详情…", "Rule details…"),
             icon: Some(IconName::Info),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: Rc::new(move || od_cmd(r_det.clone())),
         },
         ObjectCommand {
@@ -326,7 +330,7 @@ fn rule_row_view(
             label: ui.tr("复制完整规则", "Copy full rule"),
             icon: Some(IconName::FileText),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: Rc::new(move || copy_text(&ui_cp, &line_cp, &copy_msg)),
         },
         ObjectCommand {
@@ -334,7 +338,7 @@ fn rule_row_view(
             label: ui.tr("上移", "Move up"),
             icon: Some(IconName::ArrowUp),
             danger: false,
-            disabled: readonly || busy || rule.order == 0,
+            disabled: Reactive::Static(readonly || busy || rule.order == 0),
             run: Rc::new(move || mv_up(id_up.clone(), -1)),
         },
         ObjectCommand {
@@ -342,7 +346,7 @@ fn rule_row_view(
             label: ui.tr("下移", "Move down"),
             icon: Some(IconName::ArrowDown),
             danger: false,
-            disabled: readonly || busy || rule.order + 1 >= total_rules,
+            disabled: Reactive::Static(readonly || busy || rule.order + 1 >= total_rules),
             run: Rc::new(move || mv_dn(id_dn.clone(), 1)),
         },
         ObjectCommand {
@@ -354,7 +358,7 @@ fn rule_row_view(
             },
             icon: Some(IconName::CircleCheck),
             danger: false,
-            disabled: readonly || busy,
+            disabled: Reactive::Static(readonly || busy),
             run: Rc::new(move || {
                 let c = u_en.client.clone();
                 let rid = id_en.clone();
@@ -379,7 +383,7 @@ fn rule_row_view(
             label: ui.tr("删除…", "Delete…"),
             icon: Some(IconName::Trash2),
             danger: true,
-            disabled: readonly || busy,
+            disabled: Reactive::Static(readonly || busy),
             run: Rc::new(move || {
                 let u_d = u_del.clone();
                 let rid = id_del.clone();
@@ -420,12 +424,13 @@ fn rule_row_view(
         ),
         cmds,
         false,
+        menu_open,
     );
 
-    let main_btn = view()
-        .role(AccessibilityRole::Button)
+    let main_btn = nsh_base::button()
+        .focus_visible(focus_ring)
         .test_id(&format!("rule-details-{}", rule.id))
-        .label(ui.tr("查看完整规则", "View complete rule"))
+        .accessibility_label(ui.tr("查看完整规则", "View complete rule"))
         .flex_1()
         .min_w_0()
         .min_h(px(control_height()))
@@ -451,7 +456,7 @@ fn rule_row_view(
                     rule.source.as_str()
                 }
             ))
-            .text_size(px(12.0))
+            .text_size(px(font_xs()))
             .line_height(px(18.0))
             .text_color(Palette::MUTED),
         );
@@ -472,7 +477,7 @@ fn rule_row_view(
             text(format!("{}", rule.order + 1))
                 .w(px(28.0))
                 .tabular_nums()
-                .text_size(px(12.0))
+                .text_size(px(font_xs()))
                 .text_color(if rule.enabled {
                     Palette::TEXT
                 } else {
@@ -485,6 +490,7 @@ fn rule_row_view(
 }
 
 fn provider_card_view(
+    menu_open: Signal<bool>,
     ui: &AppContext,
     provider: &Provider,
     pending_reqs: &[(String, Value)],
@@ -520,7 +526,7 @@ fn provider_card_view(
             label: ui.tr("资源详情…", "Resource details…"),
             icon: Some(IconName::Info),
             danger: false,
-            disabled: false,
+            disabled: Reactive::Static(false),
             run: on_details.clone(),
         },
         ObjectCommand {
@@ -531,7 +537,7 @@ fn provider_card_view(
             label: ui.tr("刷新资源", "Refresh resource"),
             icon: Some(IconName::RefreshCw),
             danger: false,
-            disabled: busy,
+            disabled: Reactive::Static(busy),
             run: Rc::new(move || {
                 let c = u_ref.client.clone();
                 let pn = pn_ref.clone();
@@ -553,7 +559,7 @@ fn provider_card_view(
             label: ui.tr("检查节点健康", "Check node health"),
             icon: Some(IconName::Zap),
             danger: false,
-            disabled: busy || !is_proxy,
+            disabled: Reactive::Static(busy || !is_proxy),
             run: Rc::new(move || {
                 let c = u_hc.client.clone();
                 let pn = pn_hc.clone();
@@ -596,14 +602,14 @@ fn provider_card_view(
         .border_curve(BorderCurve::Continuous)
         .bg(Palette::PANEL)
         .child(if refreshing || checking {
-            spinner_view(18.0, Palette::MUTED)
+            icon_tile_with(|size| spinner_view(size, Palette::MUTED))
         } else {
             icon_tile(IconName::Layers, false, Some(Palette::MUTED))
         })
         .child(
-            view()
-                .role(AccessibilityRole::Button)
-                .label(provider.name.clone())
+            nsh_base::button()
+                .focus_visible(focus_ring)
+                .accessibility_label(provider.name.clone())
                 .flex_1()
                 .min_w_0()
                 .min_h(px(control_height()))
@@ -629,7 +635,7 @@ fn provider_card_view(
                         provider.vehicle_type.as_deref().unwrap_or("—"),
                         state_txt
                     ))
-                    .text_size(px(12.0))
+                    .text_size(px(font_xs()))
                     .line_height(px(18.0))
                     .number_of_lines(1)
                     .text_color(if has_err {
@@ -647,8 +653,59 @@ fn provider_card_view(
             provider.name.clone(),
             cmds,
             false,
+            menu_open,
         ));
     apply_finish(row_el, FinishKind::Card).into_element()
+}
+
+#[derive(Clone, PartialEq)]
+enum ResourceVirtualRow {
+    SummaryCard {
+        engine_loaded: bool,
+        mode: String,
+        summary_name: String,
+        rules_enabled: usize,
+        rules_total: usize,
+        runtime_rules_count: Option<usize>,
+        providers_total: usize,
+        geo_available: usize,
+        geo_total: usize,
+    },
+    GeoHeader {
+        available: usize,
+        total: usize,
+    },
+    GeoRow(GeodataFile),
+    ProviderHeader {
+        count: usize,
+    },
+    ProviderEmpty,
+    ProviderRow(Rc<Provider>),
+    RulesHeader {
+        count: usize,
+        has_active: bool,
+    },
+    RulesEmpty,
+    RuleRow {
+        rule: Rule,
+        total: usize,
+    },
+}
+
+impl ResourceVirtualRow {
+    fn key(&self) -> String {
+        match self {
+            Self::SummaryCard { .. } => "summary-card".to_owned(),
+            Self::GeoHeader { .. } => "geo-header".to_owned(),
+            Self::GeoRow(f) => format!("geo:{}", f.name),
+            Self::ProviderHeader { .. } => "provider-header".to_owned(),
+            Self::ProviderEmpty => "provider-empty".to_owned(),
+            Self::ProviderRow(p) => format!("provider:{}:{}", p.provider_type, p.name),
+            Self::RulesHeader { .. } => "rules-header".to_owned(),
+            Self::RulesEmpty => "rules-empty".to_owned(),
+            Self::RuleRow { rule, .. } => format!("rule:{}", rule.id),
+        }
+    }
 }
 
 pub fn resources_page() -> AnyElement {
@@ -661,6 +718,7 @@ pub fn resources_page() -> AnyElement {
     let lookup = signal(String::new());
     let lookup_open = signal(false);
     let lookup_result: Signal<Option<LookupResult>> = signal(None);
+    let lookup_error = signal(String::new());
     let lookup_busy = signal(false);
     let manual: Signal<Option<ManualRuleContext>> = signal(None);
     let provider_key: Signal<Option<SelectedProviderKey>> = signal(None);
@@ -687,6 +745,7 @@ pub fn resources_page() -> AnyElement {
             batch(|| {
                 lookup_open.set(false);
                 lookup_busy.set(false);
+                lookup_error.set(String::new());
             });
         })
     };
@@ -707,6 +766,7 @@ pub fn resources_page() -> AnyElement {
                     if intent.kind == ResourceIntentKind::Lookup {
                         batch(|| {
                             lookup_result.set(None);
+                            lookup_error.set(String::new());
                             lookup_open.set(true);
                         });
                     } else {
@@ -739,21 +799,23 @@ pub fn resources_page() -> AnyElement {
         let u = ui.clone();
         let bfn = is_busy_fn.clone();
         Rc::new(move |id, delta| {
-            let Some(st) = u.client.state() else {
+            if !u.client.domains().has_untracked(&[DomainName::Config]) {
                 return;
-            };
+            }
+            let cur_rev = u.client.config_revision_untracked();
             let draft_cur = order_draft.get_untracked();
-            if draft_cur
-                .as_ref()
-                .is_some_and(|d| d.revision != st.config_revision)
-                || bfn()
-            {
+            if draft_cur.as_ref().is_some_and(|d| d.revision != cur_rev) || bfn() {
                 return;
             }
             let mut ids = draft_cur
                 .as_ref()
                 .map(|d| d.ids.clone())
-                .unwrap_or_else(|| st.rules.iter().map(|r| r.id.clone()).collect());
+                .unwrap_or_else(|| {
+                    u.client.with_rules_untracked(|rd| {
+                        rd.map(|d| d.rules.iter().map(|r| r.id.clone()).collect())
+                            .unwrap_or_default()
+                    })
+                });
             let Some(from) = ids.iter().position(|r| r == &id) else {
                 return;
             };
@@ -762,7 +824,7 @@ pub fn resources_page() -> AnyElement {
                 return;
             }
             ids.swap(from, to_i as usize);
-            let rev = draft_cur.map(|d| d.revision).unwrap_or(st.config_revision);
+            let rev = draft_cur.map(|d| d.revision).unwrap_or(cur_rev);
             order_draft.set(Some(OrderDraft { ids, revision: rev }));
         })
     };
@@ -775,10 +837,10 @@ pub fn resources_page() -> AnyElement {
             let Some(sub) = order_draft.get_untracked() else {
                 return;
             };
-            let Some(st) = u.client.state() else {
+            if !u.client.domains().has_untracked(&[DomainName::Config]) {
                 return;
-            };
-            if sub.revision != st.config_revision || bfn() {
+            }
+            if sub.revision != u.client.config_revision_untracked() || bfn() {
                 return;
             }
             let u_r = u.clone();
@@ -807,26 +869,44 @@ pub fn resources_page() -> AnyElement {
         let lg = lookup_gen.clone();
         Rc::new(move || {
             let l_q = lookup.get_untracked();
-            let has_prof = u.client.state().is_some_and(|s| s.active_profile.is_some());
+            let has_prof = u
+                .client
+                .with_config_untracked(|c| c.is_some_and(|x| x.active_profile.is_some()));
             if lookup_busy.get_untracked() || l_q.trim().is_empty() || !has_prof {
                 return;
             }
             let ticket = lg.get() + 1;
             lg.set(ticket);
-            lookup_busy.set(true);
+            batch(|| {
+                lookup_busy.set(true);
+                lookup_error.set(String::new());
+            });
             let u_r = u.clone();
             let al_r = al.clone();
             let lg_r = lg.clone();
             u.client.spawn_task(async move {
-                let res: Option<LookupResult> = u_r
+                let res = u_r
                     .client
-                    .run_typed("rules.lookup", json!({ "query": l_q }), None)
+                    .send("rules.lookup", json!({ "query": l_q }))
                     .await;
                 if al_r.get() && lookup_open.get_untracked() && lg_r.get() == ticket {
                     batch(|| {
                         lookup_busy.set(false);
-                        if let Some(val) = res {
-                            lookup_result.set(Some(val));
+                        match res {
+                            Ok(val) => match serde_json::from_value::<LookupResult>(val) {
+                                Ok(parsed) => {
+                                    lookup_result.set(Some(parsed));
+                                    lookup_error.set(String::new());
+                                }
+                                Err(e) => {
+                                    lookup_result.set(None);
+                                    lookup_error.set(format!("Invalid response payload: {e}"));
+                                }
+                            },
+                            Err(err) => {
+                                lookup_result.set(None);
+                                lookup_error.set(err);
+                            }
                         }
                     });
                 }
@@ -838,16 +918,16 @@ pub fn resources_page() -> AnyElement {
         let u = ui.clone();
         let al = alive;
         Rc::new(move || {
-            let rev = u.client.state().map(|s| s.config_revision).unwrap_or(0);
+            let rev = u.client.config_revision_untracked();
             let u_r = u.clone();
             let al_r = al.clone();
             u.client.spawn_task(async move {
-                let file: Option<ImportedFile> = u_r
+                let file: Option<Option<ImportedFile>> = u_r
                     .client
                     .run_typed("platform.importFile", json!({}), None)
                     .await;
                 if al_r.get()
-                    && let Some(f) = file
+                    && let Some(Some(f)) = file
                 {
                     let msg = u_r.tr("规则已导入", "Rules imported");
                     let _ = u_r
@@ -863,475 +943,617 @@ pub fn resources_page() -> AnyElement {
         })
     };
 
-    let ui_main = ui.clone();
-    let mv_fn = move_rule;
-    let sv_ord = save_order;
-    let imp_fn = import_rules;
-    let busy_fn = is_busy_fn.clone();
+    let busy_memo = computed({
+        let bfn = is_busy_fn.clone();
+        move || bfn()
+    });
+    let section_counts = computed({
+        let c = ui.client.clone();
+        move || {
+            let rules_len = c.with_rules(|r| r.map_or(0, |d| d.rules.len()));
+            let prov_len = c.with_providers(|p| p.map_or(0, |d| d.providers.len()));
+            let geo_len = c.with_geodata(|g| g.map_or(0, |d| d.geodata.len()));
+            (rules_len, prov_len + geo_len)
+        }
+    });
 
-    let main_view = dynamic(move || {
-        let u = ui_main.clone();
-        let l = layout.get();
-        let wide = l.sidebar;
-        let Some(current) = u.client.state() else {
-            return view().into_element();
-        };
-        let q = query.get();
-        let pending_reqs = u.client.pending_requests();
-        let busy_now = busy_fn();
-        let draft_now = order_draft.get();
-        let runtime_rules = u.client.domains().rules().and_then(|r| r.runtime_rules);
-        let summary_name = u
-            .client
-            .domains()
-            .summary()
-            .and_then(|s| s.active_profile_name)
-            .unwrap_or_else(|| u.tr("未选择", "Not selected"));
+    // Build flat virtualized list items with O(N) rule indexing (zero client.state()).
+    let rows_memo = computed({
+        let u = ui.clone();
+        move || {
+            let wide = layout.get().sidebar;
+            let show_resources = !wide || section.with(|s| s == "resources");
+            let show_rules = !wide || section.with(|s| s == "rules");
+            let q = query.get();
+            let draft_now = order_draft.get();
 
-        let ordered_rules: Vec<Rule> = if let Some(ref d) = draft_now {
-            d.ids
-                .iter()
-                .enumerate()
-                .filter_map(|(ord, id)| {
-                    current.rules.iter().find(|r| &r.id == id).map(|r| {
-                        let mut c = r.clone();
-                        c.order = ord;
-                        c
-                    })
-                })
-                .filter(|r| matches_rule(r, &q))
-                .collect()
-        } else {
-            current
-                .rules
-                .iter()
-                .filter(|r| matches_rule(r, &q))
-                .cloned()
-                .collect()
-        };
-        let filtered_providers: Vec<Provider> = current
-            .providers
-            .iter()
-            .filter(|p| matches_provider(p, &q))
-            .cloned()
-            .collect();
-        let filtered_geo: Vec<GeodataFile> = current
-            .geodata
-            .iter()
-            .filter(|f| matches_geodata(f, &q))
-            .cloned()
-            .collect();
+            let (has_active, mode) = u.client.with_config(|c| {
+                c.map(|x| (x.active_profile.is_some(), x.mode.clone()))
+                    .unwrap_or((false, String::new()))
+            });
+            let engine_loaded = u.client.with_status(|s| s.is_some_and(|x| x.engine_loaded));
+            let summary_name = u
+                .client
+                .with_summary(|s| s.and_then(|x| x.active_profile_name.clone()))
+                .unwrap_or_else(|| u.tr("未选择", "Not selected"));
 
-        let summary_card = {
-            let mut sum_items = vec![
-                detail_row(
-                    None,
-                    u.t("引擎配置", "Engine configuration"),
-                    if current.engine_loaded {
-                        u.t("已加载", "Loaded")
+            let (rules_total, rules_enabled, runtime_rules_count, ordered_rules) =
+                u.client.with_rules(|rd| {
+                    let Some(rd) = rd else {
+                        return (0usize, 0usize, None, Vec::new());
+                    };
+                    let total = rd.rules.len();
+                    let enabled = rd.rules.iter().filter(|r| r.enabled).count();
+                    let rt_count = rd.runtime_rules.as_ref().map(Vec::len);
+                    let list = if !show_rules {
+                        Vec::new()
+                    } else if let Some(ref d) = draft_now {
+                        let by_id: HashMap<&str, &Rule> =
+                            rd.rules.iter().map(|r| (r.id.as_str(), r)).collect();
+                        d.ids
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(ord, id)| {
+                                let r = *by_id.get(id.as_str())?;
+                                let mut c = r.clone();
+                                c.order = ord;
+                                matches_rule(&c, &q).then_some(c)
+                            })
+                            .collect()
                     } else {
-                        u.t("未加载", "Not loaded")
-                    },
-                    Some(if current.engine_loaded {
-                        StatusTone::Success
-                    } else {
-                        StatusTone::Neutral
-                    }),
-                    false,
-                    false,
-                ),
-                detail_row(
-                    None,
-                    u.t("当前模式", "Current mode"),
-                    match current.mode.as_str() {
-                        "rule" => u.t("规则", "Rule"),
-                        "global" => u.t("全局", "Global"),
-                        _ => u.t("直连", "Direct"),
-                    },
-                    Some(StatusTone::Neutral),
-                    false,
-                    false,
-                ),
-                detail_row(
-                    None,
-                    u.t("配置规则", "Profile rules"),
-                    &format!(
-                        "{}/{}",
-                        current.rules.iter().filter(|r| r.enabled).count(),
-                        current.rules.len()
-                    ),
-                    None,
-                    false,
-                    false,
-                ),
-            ];
-            if let Some(ref rt) = runtime_rules {
-                sum_items.push(detail_row(
-                    None,
-                    u.t("内核运行规则", "Engine runtime rules"),
-                    &rt.len().to_string(),
-                    None,
-                    false,
-                    false,
-                ));
-                sum_items.push(action_button(ActionProps {
-                    id: Some("runtime-rule-details".to_owned()),
-                    label: u.tr("查看内核规则", "View engine rules"),
-                    kind: ActionKind::Secondary,
-                    small: true,
-                    on_press: Rc::new(move || runtime_rules_open.set(true)),
-                    ..Default::default()
-                }));
-            }
-            sum_items.push(detail_row(
-                None,
-                "Provider",
-                &current.providers.len().to_string(),
-                None,
-                false,
-                false,
-            ));
-            sum_items.push(detail_row(
-                None,
-                "GeoData",
-                &format!(
-                    "{}/{}",
-                    current.geodata.iter().filter(|f| f.exists).count(),
-                    current.geodata.len()
-                ),
-                None,
-                false,
-                false,
-            ));
-            card(
-                Some(u.t("规则运行状态", "Rule runtime status")),
-                Some(&summary_name),
-                None,
-                false,
-                sum_items,
-            )
-        };
+                        rd.rules
+                            .iter()
+                            .filter(|r| matches_rule(r, &q))
+                            .cloned()
+                            .collect()
+                    };
+                    (total, enabled, rt_count, list)
+                });
 
-        let mut body_items = vec![summary_card];
-        let show_resources = !wide || section.get() == "resources";
-        let show_rules = !wide || section.get() == "rules";
+            let (providers_total, filtered_providers) = u.client.with_providers(|pd| {
+                let Some(pd) = pd else {
+                    return (0usize, Vec::new());
+                };
+                let total = pd.providers.len();
+                let list = if show_resources {
+                    pd.providers
+                        .iter()
+                        .filter(|p| matches_provider(p, &q))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (total, list)
+            });
 
-        if show_resources {
-            body_items.push(
-                view()
-                    .min_h(px(40.0))
-                    .mt(px(12.0))
-                    .px(px(4.0))
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        text("GeoData")
-                            .role(AccessibilityRole::Header)
-                            .flex_1()
-                            .text_size(px(font_section()))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Palette::TEXT),
-                    )
-                    .child(hint_text(
-                        format!(
-                            "{}/{} {}",
-                            current.geodata.iter().filter(|f| f.exists).count(),
-                            current.geodata.len(),
-                            u.t("可用", "available")
-                        ),
-                        false,
-                    ))
-                    .into_element(),
+            let (geo_total, geo_available, filtered_geo) = u.client.with_geodata(|gd| {
+                let Some(gd) = gd else {
+                    return (0usize, 0usize, Vec::new());
+                };
+                let total = gd.geodata.len();
+                let avail = gd.geodata.iter().filter(|f| f.exists).count();
+                let list = if show_resources {
+                    gd.geodata
+                        .iter()
+                        .filter(|f| matches_geodata(f, &q))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (total, avail, list)
+            });
+
+            let mut items = Vec::with_capacity(
+                1 + filtered_geo.len() + filtered_providers.len() + ordered_rules.len() + 6,
             );
-            for file in filtered_geo {
-                let f_tap = file.clone();
-                let mut f_card = view()
-                    .role(AccessibilityRole::Button)
-                    .label(file.name.clone())
-                    .min_h(px(68.0))
-                    .pl(px(14.0))
-                    .pr(px(12.0))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(11.0))
-                    .border_1()
-                    .border_color(Palette::BORDER)
-                    .rounded(px(radius_card()))
-                    .border_curve(BorderCurve::Continuous)
-                    .bg(Palette::PANEL)
-                    .hover(|s| s.bg(Palette::hover()))
-                    .active(|s| s.bg(Palette::SOFT))
-                    .on_press(move || geodata_sel.set(Some(f_tap.clone())))
-                    .child(icon_tile(
-                        IconName::FileText,
-                        false,
-                        Some(if file.exists {
-                            Palette::SUCCESS
-                        } else {
-                            Palette::DANGER
-                        }),
-                    ))
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(3.0))
-                            .child(
-                                text(file.name)
-                                    .number_of_lines(1)
-                                    .text_size(px(font_sm()))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Palette::TEXT),
-                            )
-                            .child(
-                                view()
+            items.push(ResourceVirtualRow::SummaryCard {
+                engine_loaded,
+                mode,
+                summary_name,
+                rules_enabled,
+                rules_total,
+                runtime_rules_count,
+                providers_total,
+                geo_available,
+                geo_total,
+            });
+
+            if show_resources {
+                items.push(ResourceVirtualRow::GeoHeader {
+                    available: geo_available,
+                    total: geo_total,
+                });
+                for file in filtered_geo {
+                    items.push(ResourceVirtualRow::GeoRow(file));
+                }
+                items.push(ResourceVirtualRow::ProviderHeader {
+                    count: filtered_providers.len(),
+                });
+                if filtered_providers.is_empty() {
+                    items.push(ResourceVirtualRow::ProviderEmpty);
+                } else {
+                    for prov in filtered_providers {
+                        items.push(ResourceVirtualRow::ProviderRow(Rc::new(prov)));
+                    }
+                }
+            }
+
+            if show_rules {
+                items.push(ResourceVirtualRow::RulesHeader {
+                    count: rules_total,
+                    has_active,
+                });
+                if ordered_rules.is_empty() {
+                    items.push(ResourceVirtualRow::RulesEmpty);
+                } else {
+                    for rule in ordered_rules {
+                        items.push(ResourceVirtualRow::RuleRow {
+                            rule,
+                            total: rules_total,
+                        });
+                    }
+                }
+            }
+            items
+        }
+    });
+
+    let top_structure = computed({
+        let u = ui.clone();
+        move || {
+            let l = layout.get();
+            (l.sidebar, l.inset.to_bits(), u.chinese.get(), dark())
+        }
+    });
+
+    // Keep top search/tabs and virtual list persistently mounted across keystrokes and rule updates.
+    let main_view = {
+        let ui_main = ui.clone();
+        let mv_fn = move_rule;
+        let sv_ord = save_order;
+        let imp_fn = import_rules;
+        dynamic(move || {
+            let (wide, inset_bits, _zh, _is_dark) = top_structure.get();
+            let inset_h = f32::from_bits(inset_bits);
+
+            untracked(|| {
+                let u = ui_main.clone();
+                let mut page_col = view().flex_1().min_h_0().px(px(inset_h)).pt(px(inset_h));
+
+                if wide {
+                    let u_tabs = u.clone();
+                    let sec_tabs = dynamic(move || {
+                        let (r_cnt, res_cnt) = section_counts.get();
+                        segmented_tabs(
+                            vec![
+                                TabOption::with_count(
+                                    "rules",
+                                    u_tabs.tr("配置规则", "Profile rules"),
+                                    r_cnt,
+                                ),
+                                TabOption::with_count("resources", "Provider / GeoData", res_cnt),
+                            ],
+                            move || section.get(),
+                            move |val| section.set(val),
+                            Some("resources-section"),
+                            false,
+                            SegmentWidth::inline_if(
+                                layout.get().usable >= 440.0 * font_scale().max(1.0),
+                            ),
+                            false,
+                        )
+                    });
+                    page_col = page_col.child(view().mb(px(12.0)).child(sec_tabs));
+                }
+
+                page_col = page_col.child(view().mb(px(12.0)).child(search_field(
+                    Some("resources-search"),
+                    Some(u.t("搜索资源", "Search resources")),
+                    query,
+                    u.tr(
+                        "输入资源名、规则、路径、类型或状态",
+                        "Search resource, rule, path, type or status",
+                    ),
+                    false,
+                    None,
+                )));
+
+                let ui_cell_outer = u.clone();
+                let mv_outer = mv_fn.clone();
+                let imp_outer = imp_fn.clone();
+                let virtual_list = list(
+                    move || rows_memo.with(Vec::len),
+                    move |pos| {
+                        let u_cell = ui_cell_outer.clone();
+                        let mv_cell = mv_outer.clone();
+                        let imp_cell = imp_outer.clone();
+                        // Row-level memo skips rebuilding unchanged visible rows via PartialEq.
+                        let row_memo =
+                            computed(move || rows_memo.with(|r| r.get(pos.index()).cloned()));
+                        let menu_open = item_menu_state(move || {
+                            row_memo.with(|r| r.as_ref().map(ResourceVirtualRow::key))
+                        });
+                        dynamic(move || {
+                            let Some(item) = row_memo.get() else {
+                                return view().into_element();
+                            };
+                            let u = u_cell.clone();
+                            let inner: AnyElement = match item {
+                                ResourceVirtualRow::SummaryCard {
+                                    engine_loaded,
+                                    mode,
+                                    summary_name,
+                                    rules_enabled,
+                                    rules_total,
+                                    runtime_rules_count,
+                                    providers_total,
+                                    geo_available,
+                                    geo_total,
+                                } => {
+                                    let mut sum_items = vec![
+                                        detail_row(
+                                            None,
+                                            u.t("引擎配置", "Engine configuration"),
+                                            if engine_loaded {
+                                                u.t("已加载", "Loaded")
+                                            } else {
+                                                u.t("未加载", "Not loaded")
+                                            },
+                                            Some(if engine_loaded {
+                                                StatusTone::Success
+                                            } else {
+                                                StatusTone::Neutral
+                                            }),
+                                            false,
+                                            false,
+                                        ),
+                                        detail_row(
+                                            None,
+                                            u.t("当前模式", "Current mode"),
+                                            match mode.as_str() {
+                                                "rule" => u.t("规则", "Rule"),
+                                                "global" => u.t("全局", "Global"),
+                                                _ => u.t("直连", "Direct"),
+                                            },
+                                            Some(StatusTone::Neutral),
+                                            false,
+                                            false,
+                                        ),
+                                        detail_row(
+                                            None,
+                                            u.t("配置规则", "Profile rules"),
+                                            format!("{rules_enabled}/{rules_total}"),
+                                            None,
+                                            false,
+                                            false,
+                                        ),
+                                    ];
+                                    if let Some(rt_len) = runtime_rules_count {
+                                        sum_items.push(detail_row(
+                                            None,
+                                            u.t("内核运行规则", "Engine runtime rules"),
+                                            rt_len.to_string(),
+                                            None,
+                                            false,
+                                            false,
+                                        ));
+                                        sum_items.push(action_button(ActionProps {
+                                            id: Some("runtime-rule-details".to_owned()),
+                                            label: u.tr("查看内核规则", "View engine rules"),
+                                            kind: ActionKind::Secondary,
+                                            small: true,
+                                            on_press: Rc::new(move || runtime_rules_open.set(true)),
+                                            ..Default::default()
+                                        }));
+                                    }
+                                    sum_items.push(detail_row(
+                                        None,
+                                        "Provider",
+                                        providers_total.to_string(),
+                                        None,
+                                        false,
+                                        false,
+                                    ));
+                                    sum_items.push(detail_row(
+                                        None,
+                                        "GeoData",
+                                        format!("{geo_available}/{geo_total}"),
+                                        None,
+                                        false,
+                                        false,
+                                    ));
+                                    card(
+                                        Some(u.t("规则运行状态", "Rule runtime status")),
+                                        Some(&summary_name),
+                                        None,
+                                        false,
+                                        sum_items,
+                                    )
+                                }
+                                ResourceVirtualRow::GeoHeader { available, total } => view()
+                                    .min_h(px(40.0))
+                                    .mt(px(12.0))
+                                    .px(px(4.0))
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child(badge(
-                                        None,
-                                        if file.exists {
-                                            u.tr("可用", "Available")
-                                        } else {
-                                            u.tr("缺失", "Missing")
-                                        },
-                                        Some(if file.exists {
-                                            StatusTone::Success
-                                        } else {
-                                            StatusTone::Danger
-                                        }),
-                                        false,
+                                    .child(
+                                        text("GeoData")
+                                            .role(AccessibilityRole::Header)
+                                            .flex_1()
+                                            .text_size(px(font_section()))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Palette::TEXT),
+                                    )
+                                    .child(hint_text(
+                                        format!("{available}/{total} {}", u.t("可用", "available")),
                                         false,
                                     ))
-                                    .child(hint_text(bytes(file.bytes.unwrap_or(0) as f64), false)),
-                            ),
-                    )
-                    .child(icon(IconName::ChevronRight, 15.0, Palette::MUTED));
-                f_card = apply_finish(f_card, FinishKind::Card);
-                body_items.push(f_card.into_element());
-            }
-
-            body_items.push(
-                view()
-                    .min_h(px(40.0))
-                    .mt(px(12.0))
-                    .px(px(4.0))
-                    .flex_row()
-                    .items_center()
-                    .child(
-                        text("Provider")
-                            .role(AccessibilityRole::Header)
-                            .flex_1()
-                            .text_size(px(font_section()))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Palette::TEXT),
-                    )
-                    .child(hint_text(filtered_providers.len().to_string(), false))
-                    .into_element(),
-            );
-            if filtered_providers.is_empty() {
-                body_items.push(empty_state(
-                    IconName::Database,
-                    u.tr(
-                        "当前订阅没有 Provider",
-                        "This subscription has no providers",
-                    ),
-                    None,
-                    None,
-                ));
-            } else {
-                for prov in &filtered_providers {
-                    let pname = prov.name.clone();
-                    let ptype = prov.provider_type.clone();
-                    body_items.push(provider_card_view(
-                        &u,
-                        prov,
-                        &pending_reqs,
-                        busy_now,
-                        Rc::new(move || {
-                            provider_key.set(Some(SelectedProviderKey {
-                                name: pname.clone(),
-                                provider_type: ptype.clone(),
-                            }));
-                        }),
-                    ));
-                }
-            }
-        }
-
-        if show_rules {
-            let imp_click = imp_fn.clone();
-            let has_act = current.active_profile.is_some();
-            body_items.push(
-                view()
-                    .min_h(px(control_height() + 16.0))
-                    .mt(px(12.0))
-                    .px(px(4.0))
-                    .flex_wrap()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        text(u.tr("配置规则", "Profile rules"))
-                            .role(AccessibilityRole::Header)
-                            .flex_1()
-                            .text_size(px(font_section()))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Palette::TEXT),
-                    )
-                    .child(
-                        text(format!("{} {}", current.rules.len(), u.t("条", "rules")))
-                            .text_size(px(font_note()))
-                            .tabular_nums()
-                            .text_color(Palette::MUTED),
-                    )
-                    .child(action_button(ActionProps {
-                        label: u.tr("导入规则", "Import rules"),
-                        kind: ActionKind::Secondary,
-                        small: true,
-                        disabled: busy_now || !has_act,
-                        on_press: Rc::new(move || imp_click()),
-                        ..Default::default()
-                    }))
-                    .child(action_button(ActionProps {
-                        label: u.tr("添加", "Add"),
-                        icon: Some(IconName::Plus),
-                        kind: ActionKind::Secondary,
-                        small: true,
-                        disabled: !has_act,
-                        on_press: Rc::new(move || {
-                            manual.set(Some(ManualRuleContext {
-                                domain: None,
-                                destination_ip: None,
-                                proxy: None,
-                                connection_id: None,
-                            }));
-                        }),
-                        ..Default::default()
-                    }))
-                    .into_element(),
-            );
-            if ordered_rules.is_empty() {
-                body_items.push(empty_state(
-                    IconName::Database,
-                    u.tr(
-                        "当前配置没有可编辑规则",
-                        "This profile has no editable rules",
-                    ),
-                    None,
-                    None,
-                ));
-            } else {
-                let total_r = current.rules.len();
-                for r in &ordered_rules {
-                    body_items.push(rule_row_view(
-                        &u,
-                        r,
-                        total_r,
-                        busy_now,
-                        current.config_revision,
-                        mv_fn.clone(),
-                        Rc::new(move |rule_c| selected_rule.set(Some(rule_c))),
-                    ));
-                }
-            }
-        }
-
-        let inset_h = if window().width.0 >= 840.0 {
-            24.0
-        } else {
-            16.0
-        };
-        let mut page_col = view().flex_1().min_h_0().px(px(inset_h)).pt(px(inset_h));
-
-        if wide {
-            let sec_tabs = segmented_tabs(
-                vec![
-                    TabOption::with_count(
-                        "rules",
-                        u.tr("配置规则", "Profile rules"),
-                        current.rules.len(),
-                    ),
-                    TabOption::with_count(
-                        "resources",
-                        "Provider / GeoData",
-                        current.providers.len() + current.geodata.len(),
-                    ),
-                ],
-                move || section.get(),
-                move |val| section.set(val),
-                Some("resources-section"),
-                false,
-                Some(true),
-                false,
-                false,
-            );
-            page_col = page_col.child(view().mb(px(12.0)).child(sec_tabs));
-        }
-
-        page_col = page_col.child(view().mb(px(12.0)).child(search_field(
-            Some("resources-search"),
-            Some(u.t("搜索资源", "Search resources")),
-            query,
-            u.tr(
-                "输入资源名、规则、路径、类型或状态",
-                "Search resource, rule, path, type or status",
-            ),
-            false,
-            None,
-        )));
-
-        page_col = page_col.child(
-            scroll()
+                                    .into_element(),
+                                ResourceVirtualRow::GeoRow(file) => {
+                                    let f_tap = file.clone();
+                                    let mut f_card = nsh_base::button()
+                                        .focus_visible(focus_ring)
+                                        .accessibility_label(file.name.clone())
+                                        .min_h(px(68.0))
+                                        .pl(px(14.0))
+                                        .pr(px(12.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(11.0))
+                                        .border_1()
+                                        .border_color(Palette::BORDER)
+                                        .rounded(px(radius_card()))
+                                        .border_curve(BorderCurve::Continuous)
+                                        .bg(Palette::PANEL)
+                                        .hover(|s| s.bg(Palette::hover()))
+                                        .active(|s| s.bg(Palette::SOFT))
+                                        .on_press(move || geodata_sel.set(Some(f_tap.clone())))
+                                        .child(icon_tile(
+                                            IconName::FileText,
+                                            false,
+                                            Some(if file.exists {
+                                                Palette::SUCCESS
+                                            } else {
+                                                Palette::DANGER
+                                            }),
+                                        ))
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    text(file.name)
+                                                        .number_of_lines(1)
+                                                        .text_size(px(font_sm()))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(Palette::TEXT),
+                                                )
+                                                .child(
+                                                    view()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(badge(
+                                                            None,
+                                                            if file.exists {
+                                                                u.tr("可用", "Available")
+                                                            } else {
+                                                                u.tr("缺失", "Missing")
+                                                            },
+                                                            Some(if file.exists {
+                                                                StatusTone::Success
+                                                            } else {
+                                                                StatusTone::Danger
+                                                            }),
+                                                            false,
+                                                            false,
+                                                        ))
+                                                        .child(hint_text(
+                                                            bytes(file.bytes.unwrap_or(0) as f64),
+                                                            false,
+                                                        )),
+                                                ),
+                                        )
+                                        .child(icon(IconName::ChevronRight, 15.0, Palette::MUTED));
+                                    f_card = apply_finish(f_card, FinishKind::Card);
+                                    f_card.into_element()
+                                }
+                                ResourceVirtualRow::ProviderHeader { count } => view()
+                                    .min_h(px(40.0))
+                                    .mt(px(12.0))
+                                    .px(px(4.0))
+                                    .flex_row()
+                                    .items_center()
+                                    .child(
+                                        text("Provider")
+                                            .role(AccessibilityRole::Header)
+                                            .flex_1()
+                                            .text_size(px(font_section()))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Palette::TEXT),
+                                    )
+                                    .child(hint_text(count.to_string(), false))
+                                    .into_element(),
+                                ResourceVirtualRow::ProviderEmpty => empty_state(
+                                    IconName::Database,
+                                    u.tr(
+                                        "当前订阅没有 Provider",
+                                        "This subscription has no providers",
+                                    ),
+                                    None,
+                                    None,
+                                ),
+                                ResourceVirtualRow::ProviderRow(prov) => {
+                                    let pending_reqs = u.client.pending_requests();
+                                    let busy_now = busy_memo.get();
+                                    let pname = prov.name.clone();
+                                    let ptype = prov.provider_type.clone();
+                                    provider_card_view(
+                                        menu_open,
+                                        &u,
+                                        &prov,
+                                        &pending_reqs,
+                                        busy_now,
+                                        Rc::new(move || {
+                                            provider_key.set(Some(SelectedProviderKey {
+                                                name: pname.clone(),
+                                                provider_type: ptype.clone(),
+                                            }));
+                                        }),
+                                    )
+                                }
+                                ResourceVirtualRow::RulesHeader { count, has_active } => {
+                                    let busy_now = busy_memo.get();
+                                    let imp_click = imp_cell.clone();
+                                    view()
+                                        .min_h(px(control_height() + 16.0))
+                                        .mt(px(12.0))
+                                        .px(px(4.0))
+                                        .flex_wrap()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            text(u.tr("配置规则", "Profile rules"))
+                                                .role(AccessibilityRole::Header)
+                                                .flex_1()
+                                                .text_size(px(font_section()))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(Palette::TEXT),
+                                        )
+                                        .child(
+                                            text(format!("{count} {}", u.t("条", "rules")))
+                                                .text_size(px(font_note()))
+                                                .tabular_nums()
+                                                .text_color(Palette::MUTED),
+                                        )
+                                        .child(action_button(ActionProps {
+                                            label: u.tr("导入规则", "Import rules"),
+                                            kind: ActionKind::Secondary,
+                                            small: true,
+                                            disabled: busy_now || !has_active,
+                                            on_press: Rc::new(move || imp_click()),
+                                            ..Default::default()
+                                        }))
+                                        .child(action_button(ActionProps {
+                                            label: u.tr("添加", "Add"),
+                                            icon: Some(IconName::Plus),
+                                            kind: ActionKind::Secondary,
+                                            small: true,
+                                            disabled: !has_active,
+                                            on_press: Rc::new(move || {
+                                                manual.set(Some(ManualRuleContext {
+                                                    domain: None,
+                                                    destination_ip: None,
+                                                    proxy: None,
+                                                    connection_id: None,
+                                                }));
+                                            }),
+                                            ..Default::default()
+                                        }))
+                                        .into_element()
+                                }
+                                ResourceVirtualRow::RulesEmpty => empty_state(
+                                    IconName::Database,
+                                    u.tr(
+                                        "当前配置没有可编辑规则",
+                                        "This profile has no editable rules",
+                                    ),
+                                    None,
+                                    None,
+                                ),
+                                ResourceVirtualRow::RuleRow { rule, total } => {
+                                    let busy_now = busy_memo.get();
+                                    rule_row_view(
+                                        menu_open,
+                                        &u,
+                                        &rule,
+                                        total,
+                                        busy_now,
+                                        mv_cell.clone(),
+                                        Rc::new(move |rule_c| selected_rule.set(Some(rule_c))),
+                                    )
+                                }
+                            };
+                            view().w_full().pb(px(8.0)).child(inner).into_element()
+                        })
+                    },
+                )
                 .test_id("resources-list")
+                .keys(move || {
+                    rows_memo
+                        .with(|list| list.iter().map(ResourceVirtualRow::key).collect::<Vec<_>>())
+                })
+                .estimated_item_size(px(68.0))
+                .content_padding_bottom(px(16.0))
                 .flex_1()
-                .child(view().gap(px(8.0)).pb(px(16.0)).children(body_items)),
-        );
+                .min_h_0();
 
-        if let Some(ref d) = draft_now {
-            let order_conflict = d.revision != current.config_revision;
-            let save_o = sv_ord.clone();
-            page_col = page_col.child(
-                view()
-                    .py(px(12.0))
-                    .gap(px(8.0))
-                    .border_t_1()
-                    .border_color(Palette::BORDER)
-                    .child(hint_text(
-                        if order_conflict {
-                            u.tr(
-                                "配置已变化，无法提交旧顺序。放弃预览后重新排列。",
-                                "Configuration changed. Discard this preview and reorder the current rules.",
-                            )
-                        } else {
-                            u.tr("规则顺序预览，尚未保存。", "Rule order preview; not saved yet.")
-                        },
-                        order_conflict,
-                    ))
-                    .child(action_row(vec![
-                        action_button(ActionProps {
-                            id: Some("discard-rule-order".to_owned()),
-                            label: u.tr("放弃排序", "Discard order"),
-                            kind: ActionKind::Secondary,
-                            on_press: Rc::new(move || order_draft.set(None)),
-                            ..Default::default()
-                        }),
-                        action_button(ActionProps {
-                            id: Some("save-rule-order".to_owned()),
-                            label: u.tr("保存顺序", "Save order"),
-                            kind: ActionKind::Primary,
-                            loading: u.client.is_pending("rules.reorder"),
-                            disabled: order_conflict || busy_now,
-                            on_press: save_o,
-                            ..Default::default()
-                        }),
-                    ])),
-            );
-        }
+                page_col = page_col.child(virtual_list);
 
-        let _ = l;
-        page_col.into_element()
-    });
+                let u_ord = u.clone();
+                let save_o_outer = sv_ord.clone();
+                let draft_bar = when(
+                    move || order_draft.with(Option::is_some),
+                    move || {
+                        let u_d = u_ord.clone();
+                        let save_o = save_o_outer.clone();
+                        dynamic(move || {
+                            let Some(d) = order_draft.get() else {
+                                return view().into_element();
+                            };
+                            let order_conflict = d.revision != u_d.client.config_revision();
+                            let busy_now = busy_memo.get();
+                            view()
+                                .py(px(12.0))
+                                .gap(px(8.0))
+                                .border_t_1()
+                                .border_color(Palette::BORDER)
+                                .child(hint_text(
+                                    if order_conflict {
+                                        u_d.tr(
+                                            "配置已变化，无法提交旧顺序。放弃预览后重新排列。",
+                                            "Configuration changed. Discard this preview and reorder the current rules.",
+                                        )
+                                    } else {
+                                        u_d.tr(
+                                            "规则顺序预览，尚未保存。",
+                                            "Rule order preview; not saved yet.",
+                                        )
+                                    },
+                                    order_conflict,
+                                ))
+                                .child(action_row(vec![
+                                    action_button(ActionProps {
+                                        id: Some("discard-rule-order".to_owned()),
+                                        label: u_d.tr("放弃排序", "Discard order"),
+                                        kind: ActionKind::Secondary,
+                                        on_press: Rc::new(move || order_draft.set(None)),
+                                        ..Default::default()
+                                    }),
+                                    action_button(ActionProps {
+                                        id: Some("save-rule-order".to_owned()),
+                                        label: u_d.tr("保存顺序", "Save order"),
+                                        kind: ActionKind::Primary,
+                                        icon: Some(IconName::Save),
+                                        loading: u_d.client.is_pending("rules.reorder"),
+                                        disabled: order_conflict || busy_now,
+                                        on_press: save_o.clone(),
+                                        ..Default::default()
+                                    }),
+                                ]))
+                                .into_element()
+                        })
+                    },
+                );
+
+                page_col.child(draft_bar).into_element()
+            })
+        })
+    };
 
     // Modals: Runtime rules, Selected rule detail, Lookup, Selected provider, Geodata detail
     let ui_modals = ui;
@@ -1436,9 +1658,10 @@ pub fn resources_page() -> AnyElement {
         }
 
         if lookup_open.get() {
-            let l_busy = lookup_busy.get();
-            let has_prof = u.client.state().is_some_and(|s| s.active_profile.is_some());
-            let mode_str = u.client.state().map(|s| s.mode).unwrap_or_default();
+            let (has_prof, mode_str) = u.client.with_config(|c| {
+                c.map(|x| (x.active_profile.is_some(), x.mode.clone()))
+                    .unwrap_or((false, String::new()))
+            });
             let lg = lookup_gen.clone();
 
             let mut fp = FieldProps::with_signal(u.tr("域名或 IP", "Domain or IP"), lookup);
@@ -1446,14 +1669,110 @@ pub fn resources_page() -> AnyElement {
             fp.placeholder = Some("example.com / 203.0.113.1".to_owned());
             fp.clearable = true;
             fp.return_key_type = ReturnKeyType::Search;
-            fp.disabled = l_busy;
+            fp.disabled = lookup_busy.get();
             fp.on_submit = Some(run_lookup.clone());
             fp.on_change = Rc::new(move |val| {
                 lg.set(lg.get() + 1);
                 batch(|| {
                     lookup.set(val);
                     lookup_result.set(None);
+                    lookup_error.set(String::new());
                 });
+            });
+
+            let u_res = u.clone();
+            let cl_lkp = close_lookup.clone();
+            let al_ref = after_lookup.clone();
+            let res_and_err = dynamic(move || {
+                let mut col = view().gap(px(8.0));
+                if let Some(res) = lookup_result.get() {
+                    let mut res_box = view()
+                        .p(px(12.0))
+                        .gap(px(8.0))
+                        .border_1()
+                        .border_color(if res.matched {
+                            Palette::SUCCESS
+                        } else {
+                            Palette::BORDER
+                        })
+                        .bg(Palette::SOFT)
+                        .rounded(px(radius_lg()))
+                        .border_curve(BorderCurve::Continuous)
+                        .child(hint_text(
+                            if res.matched {
+                                u_res.tr("匹配到规则", "Rule matched")
+                            } else {
+                                u_res.tr("未匹配规则", "No rule matched")
+                            },
+                            false,
+                        ))
+                        .child(code_block(res.rule_line.as_deref().unwrap_or("—"), None))
+                        .child(detail_row(
+                            None,
+                            u_res.t("输入类型", "Input type"),
+                            &res.input_kind,
+                            None,
+                            false,
+                            false,
+                        ));
+                    if res.resolution_attempted {
+                        res_box = res_box.child(detail_row(
+                            None,
+                            u_res.t("解析 IP", "Resolved IP"),
+                            res.resolved_ip
+                                .as_deref()
+                                .unwrap_or_else(|| u_res.t("未能解析", "Unresolved")),
+                            None,
+                            false,
+                            false,
+                        ));
+                    }
+                    let cl_c = cl_lkp.clone();
+                    let al_c = al_ref.clone();
+                    let r_c = res.clone();
+                    res_box = res_box
+                        .child(detail_row(
+                            None,
+                            u_res.t("目标", "Target"),
+                            &res.target,
+                            None,
+                            false,
+                            false,
+                        ))
+                        .child(action_button(ActionProps {
+                            label: u_res.tr("添加针对此地址的规则", "Add a rule for this address"),
+                            kind: ActionKind::Secondary,
+                            on_press: Rc::new(move || {
+                                let ctx = if r_c.input_kind == "domain" {
+                                    ManualRuleContext {
+                                        domain: Some(r_c.query.clone()),
+                                        destination_ip: r_c.resolved_ip.clone(),
+                                        proxy: None,
+                                        connection_id: None,
+                                    }
+                                } else {
+                                    ManualRuleContext {
+                                        domain: None,
+                                        destination_ip: Some(r_c.query.clone()),
+                                        proxy: None,
+                                        connection_id: None,
+                                    }
+                                };
+                                *al_c.borrow_mut() = Some(ctx);
+                                cl_c();
+                                if let Some(ctx_open) = al_c.borrow_mut().take() {
+                                    manual.set(Some(ctx_open));
+                                }
+                            }),
+                            ..Default::default()
+                        }));
+                    col = col.child(res_box);
+                }
+                let err_now = lookup_error.get();
+                if !err_now.is_empty() {
+                    col = col.child(page_error(Some("rule-lookup-error"), err_now, true));
+                }
+                col.into_element()
             });
 
             let mut l_content = vec![text_field(fp)];
@@ -1466,96 +1785,25 @@ pub fn resources_page() -> AnyElement {
                     false,
                 ));
             }
-            if let Some(res) = lookup_result.get() {
-                let mut res_box = view()
-                    .p(px(12.0))
-                    .gap(px(8.0))
-                    .border_1()
-                    .border_color(if res.matched {
-                        Palette::SUCCESS
-                    } else {
-                        Palette::BORDER
-                    })
-                    .bg(Palette::SOFT)
-                    .rounded(px(radius_lg()))
-                    .border_curve(BorderCurve::Continuous)
-                    .child(hint_text(
-                        if res.matched {
-                            u.tr("匹配到规则", "Rule matched")
-                        } else {
-                            u.tr("未匹配规则", "No rule matched")
-                        },
-                        false,
-                    ))
-                    .child(code_block(res.rule_line.as_deref().unwrap_or("—"), None))
-                    .child(detail_row(
-                        None,
-                        u.t("输入类型", "Input type"),
-                        &res.input_kind,
-                        None,
-                        false,
-                        false,
-                    ));
-                if res.resolution_attempted {
-                    res_box = res_box.child(detail_row(
-                        None,
-                        u.t("解析 IP", "Resolved IP"),
-                        res.resolved_ip
-                            .as_deref()
-                            .unwrap_or_else(|| u.t("未能解析", "Unresolved")),
-                        None,
-                        false,
-                        false,
-                    ));
-                }
-                let cl_lkp = close_lookup.clone();
-                let al_ref = after_lookup.clone();
-                let r_c = res.clone();
-                res_box = res_box
-                    .child(detail_row(
-                        None,
-                        u.t("目标", "Target"),
-                        &res.target,
-                        None,
-                        false,
-                        false,
-                    ))
-                    .child(action_button(ActionProps {
-                        label: u.tr("添加针对此地址的规则", "Add a rule for this address"),
-                        kind: ActionKind::Secondary,
-                        on_press: Rc::new(move || {
-                            let ctx = if r_c.input_kind == "domain" {
-                                ManualRuleContext {
-                                    domain: Some(r_c.query.clone()),
-                                    destination_ip: r_c.resolved_ip.clone(),
-                                    proxy: None,
-                                    connection_id: None,
-                                }
-                            } else {
-                                ManualRuleContext {
-                                    domain: None,
-                                    destination_ip: Some(r_c.query.clone()),
-                                    proxy: None,
-                                    connection_id: None,
-                                }
-                            };
-                            *al_ref.borrow_mut() = Some(ctx);
-                            cl_lkp();
-                            if let Some(ctx_open) = al_ref.borrow_mut().take() {
-                                manual.set(Some(ctx_open));
-                            }
-                        }),
-                        ..Default::default()
-                    }));
-                l_content.push(res_box.into_element());
-            }
-            if u.client.has_error() {
-                l_content.push(page_error(
-                    Some("rule-lookup-error"),
-                    u.client.error_text(),
-                    true,
-                ));
-            }
+            l_content.push(res_and_err.into_element());
+
+            let u_lbtn = u.clone();
+            let rl_fn = run_lookup.clone();
+            let lookup_footer = dynamic(move || {
+                let l_busy = lookup_busy.get();
+                let empty = lookup.with(|s| s.trim().is_empty());
+                action_button(ActionProps {
+                    label: u_lbtn.tr("查询", "Look up"),
+                    kind: ActionKind::Primary,
+                    icon: Some(IconName::Search),
+                    loading: l_busy,
+                    disabled: l_busy || empty || !has_prof,
+                    on_press: rl_fn.clone(),
+                    ..Default::default()
+                })
+            })
+            .into_element();
+
             stack = stack.child(dialog_modal(DialogProps {
                 title: u.tr("规则查询", "Rule lookup"),
                 subtitle: Some(u.tr(
@@ -1563,23 +1811,19 @@ pub fn resources_page() -> AnyElement {
                     "Preview rule matching for the active profile",
                 )),
                 on_close: close_lookup.clone(),
-                footer: Some(action_button(ActionProps {
-                    label: u.tr("查询", "Look up"),
-                    kind: ActionKind::Primary,
-                    loading: l_busy,
-                    disabled: l_busy || lookup.get().trim().is_empty() || !has_prof,
-                    on_press: run_lookup.clone(),
-                    ..Default::default()
-                })),
+                footer: Some(lookup_footer),
                 content: l_content,
             }));
         }
 
         if let Some(pk) = provider_key.get()
-            && let Some(prov) = u.client.state().and_then(|s| {
-                s.providers
-                    .into_iter()
-                    .find(|p| p.name == pk.name && p.provider_type == pk.provider_type)
+            && let Some(prov) = u.client.with_providers(|pd| {
+                pd.and_then(|d| {
+                    d.providers
+                        .iter()
+                        .find(|p| p.name == pk.name && p.provider_type == pk.provider_type)
+                        .cloned()
+                })
             })
         {
             let rt_avail = u.client.domains().providers().and_then(|d| {
@@ -1669,7 +1913,7 @@ pub fn resources_page() -> AnyElement {
                                     .child(
                                         text(mem.name.clone())
                                             .number_of_lines(1)
-                                            .text_size(px(12.0))
+                                            .text_size(px(font_xs()))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(Palette::TEXT),
                                     )
@@ -1752,7 +1996,7 @@ pub fn resources_page() -> AnyElement {
                     detail_row(
                         None,
                         u.t("大小", "Size"),
-                        &bytes(gf.bytes.unwrap_or(0) as f64),
+                        bytes(gf.bytes.unwrap_or(0) as f64),
                         None,
                         false,
                         false,
@@ -1760,7 +2004,7 @@ pub fn resources_page() -> AnyElement {
                     detail_row(
                         None,
                         u.t("更新时间", "Updated"),
-                        &timestamp(gf.updated_at.as_deref()),
+                        timestamp(gf.updated_at.as_deref()),
                         None,
                         false,
                         false,

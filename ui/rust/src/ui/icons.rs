@@ -69,26 +69,11 @@ pub enum IconName {
     Stop,
 }
 
-fn round_rect(
-    p: Painter,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    r: f32,
-    fill: bool,
-    stroke: bool,
-) -> Painter {
+fn round_rect(p: Painter, x: f32, y: f32, w: f32, h: f32, r: f32, fill: bool) -> Painter {
     let p = p
         .begin_path()
         .round_rect(bounds(point(px(x), px(y)), size(px(w), px(h))), px(r));
-    if fill {
-        if stroke { p.fill().stroke() } else { p.fill() }
-    } else if stroke {
-        p.stroke()
-    } else {
-        p
-    }
+    if fill { p.fill() } else { p.stroke() }
 }
 
 fn circle(p: Painter, cx: f32, cy: f32, r: f32, fill: bool, stroke: bool) -> Painter {
@@ -128,10 +113,10 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             .stroke_svg("M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8")
             .stroke_svg("M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"),
         IconName::LayoutDashboard => {
-            p = round_rect(p, 3.0, 3.0, 7.0, 9.0, 1.0, false, true);
-            p = round_rect(p, 14.0, 3.0, 7.0, 5.0, 1.0, false, true);
-            p = round_rect(p, 14.0, 12.0, 7.0, 9.0, 1.0, false, true);
-            round_rect(p, 3.0, 16.0, 7.0, 5.0, 1.0, false, true)
+            p = round_rect(p, 3.0, 3.0, 7.0, 9.0, 1.0, false);
+            p = round_rect(p, 14.0, 3.0, 7.0, 5.0, 1.0, false);
+            p = round_rect(p, 14.0, 12.0, 7.0, 9.0, 1.0, false);
+            round_rect(p, 3.0, 16.0, 7.0, 5.0, 1.0, false)
         }
         IconName::Rss => {
             p = p.stroke_svg("M4 11a9 9 0 0 1 9 9").stroke_svg("M4 4a16 16 0 0 1 16 16");
@@ -156,9 +141,9 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             circle(p, 6.0, 18.0, 3.0, false, true)
         }
         IconName::Network => {
-            p = round_rect(p, 16.0, 16.0, 6.0, 6.0, 1.0, false, true);
-            p = round_rect(p, 2.0, 16.0, 6.0, 6.0, 1.0, false, true);
-            p = round_rect(p, 9.0, 2.0, 6.0, 6.0, 1.0, false, true);
+            p = round_rect(p, 16.0, 16.0, 6.0, 6.0, 1.0, false);
+            p = round_rect(p, 2.0, 16.0, 6.0, 6.0, 1.0, false);
+            p = round_rect(p, 9.0, 2.0, 6.0, 6.0, 1.0, false);
             p.stroke_svg("M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3")
                 .stroke_svg("M12 12V8")
         }
@@ -216,7 +201,7 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             circle(p, 8.5, 7.5, 0.5, true, true)
         }
         IconName::Archive => {
-            p = round_rect(p, 2.0, 3.0, 20.0, 5.0, 1.0, false, true);
+            p = round_rect(p, 2.0, 3.0, 20.0, 5.0, 1.0, false);
             p.stroke_svg("M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8")
                 .stroke_svg("M10 12h4")
         }
@@ -257,9 +242,9 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             p.stroke_svg("M12 6v6l4 2")
         }
         IconName::QrCode => {
-            p = round_rect(p, 3.0, 3.0, 5.0, 5.0, 1.0, false, true);
-            p = round_rect(p, 16.0, 3.0, 5.0, 5.0, 1.0, false, true);
-            p = round_rect(p, 3.0, 16.0, 5.0, 5.0, 1.0, false, true);
+            p = round_rect(p, 3.0, 3.0, 5.0, 5.0, 1.0, false);
+            p = round_rect(p, 16.0, 3.0, 5.0, 5.0, 1.0, false);
+            p = round_rect(p, 3.0, 16.0, 5.0, 5.0, 1.0, false);
             p.stroke_svg("M21 16h-3a2 2 0 0 0-2 2v3")
                 .stroke_svg("M21 21v.01")
                 .stroke_svg("M12 7v3a2 2 0 0 1-2 2H7")
@@ -283,7 +268,7 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             .stroke_svg("M12 17h.01"),
         IconName::ArrowUp => p.stroke_svg("m5 12 7-7 7 7").stroke_svg("M12 19V5"),
         IconName::ArrowDown => p.stroke_svg("M12 5v14").stroke_svg("m19 12-7 7-7-7"),
-        IconName::Square => round_rect(p, 3.0, 3.0, 18.0, 18.0, 2.0, false, true),
+        IconName::Square => round_rect(p, 3.0, 3.0, 18.0, 18.0, 2.0, false),
         IconName::Play => p.stroke_svg(
             "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z",
         ),
@@ -340,10 +325,10 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
                 .stroke_svg("M3 7V5a2 2 0 0 1 2-2h2")
                 .stroke_svg("M7 17h.01")
                 .stroke_svg("M7 21H5a2 2 0 0 1-2-2v-2");
-            round_rect(p, 7.0, 7.0, 5.0, 5.0, 1.0, false, true)
+            round_rect(p, 7.0, 7.0, 5.0, 5.0, 1.0, false)
         }
         IconName::PanelLeft => {
-            p = round_rect(p, 3.0, 3.0, 18.0, 18.0, 2.0, false, true);
+            p = round_rect(p, 3.0, 3.0, 18.0, 18.0, 2.0, false);
             p.stroke_svg("M9 3v18")
         }
         IconName::Globe => {
@@ -366,17 +351,17 @@ fn draw_icon_shapes(mut p: Painter, name: IconName) -> Painter {
             .stroke_svg("M8 10v4")
             .stroke_svg("M16 18v4"),
         IconName::Copy => {
-            p = round_rect(p, 8.0, 8.0, 14.0, 14.0, 2.0, false, true);
+            p = round_rect(p, 8.0, 8.0, 14.0, 14.0, 2.0, false);
             p.stroke_svg("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")
         }
         IconName::Link => p
             .stroke_svg("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71")
             .stroke_svg("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"),
         IconName::Pause => {
-            p = round_rect(p, 14.0, 4.0, 4.0, 16.0, 1.0, false, true);
-            round_rect(p, 6.0, 4.0, 4.0, 16.0, 1.0, false, true)
+            p = round_rect(p, 14.0, 4.0, 4.0, 16.0, 1.0, false);
+            round_rect(p, 6.0, 4.0, 4.0, 16.0, 1.0, false)
         }
-        IconName::Stop => round_rect(p, 6.0, 6.0, 12.0, 12.0, 2.4, true, false),
+        IconName::Stop => round_rect(p, 6.0, 6.0, 12.0, 12.0, 2.4, true),
     }
 }
 

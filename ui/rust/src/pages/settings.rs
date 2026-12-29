@@ -10,23 +10,20 @@ use crate::draft::{DraftDecision, DraftEdits, draft_decision};
 use crate::model::{ControllerAccess, DomainName, NetworkPorts, VpnOptions};
 use crate::ui::context::{
     ConfirmationOptions, Page, ask_confirmation, copy_text, current_route_owner, use_app,
-    use_lifetime,
+    use_layout, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, ChoiceOption, FieldProps, IconBtnProps, action_button, action_row,
-    icon_button, radio_group, select_menu, text_field, toggle_switch,
+    ActionKind, ActionProps, ChoiceOption, ChoiceRow, FieldProps, IconBtnProps, action_button,
+    action_row, icon_button, radio_group, select_menu, text_field, toggle_switch,
 };
 use crate::ui::icons::IconName;
 use crate::ui::page_error::page_error;
 use crate::ui::surface::{
-    alert_banner, card, detail_row, empty_state, form_footer, hint_text, list_surface,
-    section_header, separator,
+    alert_banner, card, detail_row, empty_state, hint_text, list_surface, section_header, separator,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, control_icon, font_xs, radius_card, spacing, status_colors,
+    Palette, StatusTone, control_icon, font_note, radius_card, spacing, status_colors,
 };
-
-pub use super::tools::backups_page;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Section {
@@ -54,23 +51,17 @@ fn format_policy(policy: Option<&BTreeMap<String, Vec<String>>>) -> String {
         .join("\n")
 }
 
-fn parse_policy(text_val: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let mut map = BTreeMap::new();
-    for line in text_val.split('\n') {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Some(sep) = line.find('=') else {
-            return Err("DNS policy requires matcher=server1,server2 on each line".to_owned());
-        };
-        if sep < 1 {
-            return Err("DNS policy requires matcher=server1,server2 on each line".to_owned());
-        }
-        let key = line[..sep].trim().to_owned();
-        let vals = split_lines(&line[sep + 1..]);
-        map.insert(key, vals);
-    }
-    Ok(map)
+fn policy_entry(line: &str) -> Option<(&str, &str)> {
+    let (key, values) = line.split_once('=')?;
+    let key = key.trim();
+    (!key.is_empty() && values.split(',').any(|v| !v.trim().is_empty())).then_some((key, values))
+}
+
+fn parse_policy(text: &str) -> Option<BTreeMap<String, Vec<String>>> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| policy_entry(line).map(|(key, values)| (key.to_owned(), split_lines(values))))
+        .collect()
 }
 
 fn valid_mtu_str(val: &str) -> bool {
@@ -93,20 +84,26 @@ fn normalize_engine(engine: &str) -> &str {
     }
 }
 
+type EditSection<T> = Rc<dyn Fn(Rc<dyn Fn(&mut T)>)>;
+
 pub fn settings_page() -> AnyElement {
+    let layout = use_layout();
     let ui = use_app();
     let alive = use_lifetime();
     let owner = current_route_owner();
 
-    let init_state = ui.client.state().unwrap_or_default();
-    let baseline = signal(init_state.config_revision);
-    let profile_sig = signal(init_state.active_profile.clone());
-    let vpn = signal(init_state.vpn_options.clone());
-    let ports = signal(init_state.network_ports.clone());
-    let controller = signal(init_state.controller_access.clone());
-    let dns_servers = signal(init_state.vpn_options.dns_servers.join("\n"));
+    let init_cfg = ui
+        .client
+        .with_config_untracked(|c| c.cloned())
+        .unwrap_or_default();
+    let baseline = signal(ui.client.config_revision_untracked());
+    let profile_sig = signal(init_cfg.active_profile.clone());
+    let vpn = signal(init_cfg.vpn_options.clone());
+    let ports = signal(init_cfg.network_ports.clone());
+    let controller = signal(init_cfg.controller_access.clone());
+    let dns_servers = signal(init_cfg.vpn_options.dns_servers.join("\n"));
     let fallbacks = signal(
-        init_state
+        init_cfg
             .vpn_options
             .dns_fallbacks
             .as_ref()
@@ -114,11 +111,17 @@ pub fn settings_page() -> AnyElement {
             .unwrap_or_default(),
     );
     let policy = signal(format_policy(
-        init_state.vpn_options.dns_nameserver_policy.as_ref(),
+        init_cfg.vpn_options.dns_nameserver_policy.as_ref(),
     ));
-    let mtu = signal(init_state.vpn_options.mtu.to_string());
+    let policy_invalid = computed(move || {
+        policy.with(|v| {
+            v.lines()
+                .any(|line| !line.trim().is_empty() && policy_entry(line).is_none())
+        })
+    });
+    let mtu = signal(init_cfg.vpn_options.mtu.to_string());
     let trusted_sig = signal(
-        init_state
+        init_cfg
             .vpn_options
             .trusted_applications
             .as_ref()
@@ -126,15 +129,15 @@ pub fn settings_page() -> AnyElement {
             .unwrap_or_default(),
     );
     let blocked_sig = signal(
-        init_state
+        init_cfg
             .vpn_options
             .blocked_applications
             .as_ref()
             .map(|v| v.join(", "))
             .unwrap_or_default(),
     );
-    let mixed_port = signal(init_state.network_ports.mixed_port.to_string());
-    let controller_port = signal(init_state.network_ports.controller_port.to_string());
+    let mixed_port = signal(init_cfg.network_ports.mixed_port.to_string());
+    let controller_port = signal(init_cfg.network_ports.controller_port.to_string());
     let dirty: Signal<BTreeSet<Section>> = signal(BTreeSet::new());
     let conflict = signal(false);
 
@@ -161,41 +164,44 @@ pub fn settings_page() -> AnyElement {
     let reset_all: Rc<dyn Fn()> = {
         let u = ui.clone();
         Rc::new(move || {
-            let Some(st) = u.client.state() else {
+            let Some(cfg) = u.client.with_config_untracked(|c| c.cloned()) else {
                 return;
             };
+            let rev = u.client.config_revision_untracked();
             batch(|| {
-                baseline.set(st.config_revision);
-                profile_sig.set(st.active_profile);
-                vpn.set(st.vpn_options.clone());
-                ports.set(st.network_ports.clone());
-                controller.set(st.controller_access);
-                dns_servers.set(st.vpn_options.dns_servers.join("\n"));
+                baseline.set(rev);
+                profile_sig.set(cfg.active_profile);
+                vpn.set(cfg.vpn_options.clone());
+                ports.set(cfg.network_ports.clone());
+                controller.set(cfg.controller_access);
+                dns_servers.set(cfg.vpn_options.dns_servers.join("\n"));
                 fallbacks.set(
-                    st.vpn_options
+                    cfg.vpn_options
                         .dns_fallbacks
                         .as_ref()
                         .map(|v| v.join("\n"))
                         .unwrap_or_default(),
                 );
-                policy.set(format_policy(st.vpn_options.dns_nameserver_policy.as_ref()));
-                mtu.set(st.vpn_options.mtu.to_string());
+                policy.set(format_policy(
+                    cfg.vpn_options.dns_nameserver_policy.as_ref(),
+                ));
+                mtu.set(cfg.vpn_options.mtu.to_string());
                 trusted_sig.set(
-                    st.vpn_options
+                    cfg.vpn_options
                         .trusted_applications
                         .as_ref()
                         .map(|v| v.join(", "))
                         .unwrap_or_default(),
                 );
                 blocked_sig.set(
-                    st.vpn_options
+                    cfg.vpn_options
                         .blocked_applications
                         .as_ref()
                         .map(|v| v.join(", "))
                         .unwrap_or_default(),
                 );
-                mixed_port.set(st.network_ports.mixed_port.to_string());
-                controller_port.set(st.network_ports.controller_port.to_string());
+                mixed_port.set(cfg.network_ports.mixed_port.to_string());
+                controller_port.set(cfg.network_ports.controller_port.to_string());
                 dirty.set(BTreeSet::new());
                 conflict.set(false);
             });
@@ -203,7 +209,7 @@ pub fn settings_page() -> AnyElement {
     };
 
     // Unsaved draft navigation guard
-    let _leave_reg = {
+    let leave_reg = {
         let u_g = ui.clone();
         let rst = reset_all.clone();
         ui.before_leave_async(
@@ -243,16 +249,17 @@ pub fn settings_page() -> AnyElement {
             }),
         )
     };
+    cleanup(move || leave_reg.unregister());
 
-    // Track remote config_revision changes
+    // Track remote config_revision changes (tracks ONLY Config domain, never Traffic)
     {
         let u_rev = ui.clone();
         let rst_rev = reset_all.clone();
         effect(move || {
-            let Some(st) = u_rev.client.state() else {
+            if !u_rev.client.domains().has(&[DomainName::Config]) {
                 return;
-            };
-            let rev = st.config_revision;
+            }
+            let rev = u_rev.client.config_revision();
             let rst_u = rst_rev.clone();
             untracked(|| {
                 let decision = draft_decision(
@@ -269,97 +276,69 @@ pub fn settings_page() -> AnyElement {
         });
     }
 
-    // Engine decision preview effect
+    // Engine decision preview effect (tracks ONLY engine choice + Config revision/profile)
     let engine_preview = signal(String::new());
     let preview_reasons = signal(String::new());
     let preview_busy = signal(false);
     let preview_failed = signal(false);
-    let preview_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-    let settled_key: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let selected_engine_memo = computed(move || vpn.with(|v| v.engine.clone()));
+    let preview_key = computed({
+        let u = ui.clone();
+        move || {
+            if u.route() != owner {
+                return None;
+            }
+            let id = u
+                .client
+                .with_config(|c| c.and_then(|x| x.active_profile.clone()))?;
+            Some((id, u.client.config_revision(), selected_engine_memo.get()))
+        }
+    });
     {
-        let u_prev = ui.clone();
-        let ow = owner;
-        let al = alive.clone();
-        let pg = preview_gen.clone();
-        let sk = settled_key;
+        let u = ui.clone();
+        let alive = alive.clone();
+        let generation = Rc::new(Cell::new(0u64));
         effect(move || {
-            if u_prev.route() != ow {
-                pg.set(pg.get() + 1);
+            let ticket = generation.get() + 1;
+            generation.set(ticket);
+            let Some(key) = preview_key.get() else {
                 preview_busy.set(false);
                 return;
-            }
-            let engine = vpn.with(|v| v.engine.clone());
-            let vpn_opts = vpn.get();
-            let st_now = u_prev.client.state();
-            let revision = st_now.as_ref().map(|s| s.config_revision).unwrap_or(0);
-            let active = st_now.as_ref().and_then(|s| s.active_profile.clone());
-            let key = format!("{engine}\0{revision}\0{}", active.as_deref().unwrap_or(""));
-
-            let u_cmd = u_prev.clone();
-            let al_cmd = al.clone();
-            let pg_cmd = pg.clone();
-            let sk_cmd = sk.clone();
-            untracked(|| {
-                let Some(act_id) = active else {
-                    *sk_cmd.borrow_mut() = String::new();
-                    pg_cmd.set(pg_cmd.get() + 1);
-                    batch(|| {
-                        preview_busy.set(false);
-                        engine_preview.set(String::new());
-                        preview_reasons.set(String::new());
-                        preview_failed.set(false);
-                    });
-                    return;
-                };
-                if *sk_cmd.borrow() == key && !preview_failed.get_untracked() {
-                    preview_busy.set(false);
+            };
+            preview_busy.set(true);
+            let client = u.client.clone();
+            let alive = alive.clone();
+            let generation = generation.clone();
+            let options = vpn.get_untracked();
+            u.client.spawn_task(async move {
+                #[derive(Deserialize)]
+                struct Decision {
+                    selected: String,
+                    #[serde(default)]
+                    reasons: Vec<String>,
+                }
+                let result = client
+                    .send("engines.decision", json!({ "options": options }))
+                    .await
+                    .and_then(|v| serde_json::from_value::<Decision>(v).map_err(|e| e.to_string()));
+                if !alive.get()
+                    || generation.get() != ticket
+                    || preview_key.get_untracked() != Some(key)
+                {
                     return;
                 }
-                let gen_id = pg_cmd.get() + 1;
-                pg_cmd.set(gen_id);
-                preview_busy.set(true);
-                u_prev.client.spawn_task(async move {
-                    #[derive(Deserialize)]
-                    struct DecisionRes {
-                        selected: String,
-                        #[serde(default)]
-                        reasons: Vec<String>,
-                    }
-                    let res = u_cmd
-                        .client
-                        .send("engines.decision", json!({ "options": vpn_opts }))
-                        .await;
-                    let still_matches = al_cmd.get()
-                        && pg_cmd.get() == gen_id
-                        && vpn.with_untracked(|v| v.engine == engine)
-                        && u_cmd.client.state().is_some_and(|s| {
-                            s.active_profile.as_deref() == Some(act_id.as_str())
-                                && s.config_revision == revision
-                        });
-                    if still_matches {
-                        match res {
-                            Ok(val) => {
-                                if let Ok(parsed) = serde_json::from_value::<DecisionRes>(val) {
-                                    *sk_cmd.borrow_mut() = key;
-                                    batch(|| {
-                                        engine_preview.set(parsed.selected);
-                                        preview_failed.set(false);
-                                        preview_reasons.set(parsed.reasons.join("\n"));
-                                    });
-                                }
-                            }
-                            Err(err) => {
-                                *sk_cmd.borrow_mut() = String::new();
-                                batch(|| {
-                                    engine_preview.set(String::new());
-                                    preview_failed.set(true);
-                                    preview_reasons.set(err);
-                                });
-                            }
+                batch(|| {
+                    preview_busy.set(false);
+                    preview_failed.set(result.is_err());
+                    match result {
+                        Ok(decision) => {
+                            engine_preview.set(decision.selected);
+                            preview_reasons.set(decision.reasons.join("\n"));
                         }
-                    }
-                    if al_cmd.get() && pg_cmd.get() == gen_id {
-                        preview_busy.set(false);
+                        Err(message) => {
+                            engine_preview.set(String::new());
+                            preview_reasons.set(message);
+                        }
                     }
                 });
             });
@@ -401,12 +380,8 @@ pub fn settings_page() -> AnyElement {
                     )
                 }
                 Section::Dns => {
-                    let parsed_policy = match parse_policy(&policy.get_untracked()) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            u.client.push_error(e);
-                            return;
-                        }
+                    let Some(parsed_policy) = policy.with_untracked(|v| parse_policy(v)) else {
+                        return;
                     };
                     (
                         "settings.dns",
@@ -460,7 +435,7 @@ pub fn settings_page() -> AnyElement {
                         Section::Dns => ed_r.borrow().unchanged_since(ticket),
                         Section::Network => en_r.borrow().unchanged_since(ticket),
                     };
-                    let new_rev = u_r.client.state().map(|s| s.config_revision).unwrap_or(0);
+                    let new_rev = u_r.client.config_revision_untracked();
                     batch(|| {
                         if unchanged {
                             dirty.update(|set| {
@@ -475,7 +450,7 @@ pub fn settings_page() -> AnyElement {
         })
     };
 
-    let change_vpn: Rc<dyn Fn(Rc<dyn Fn(&mut VpnOptions)>)> = {
+    let change_vpn: EditSection<VpnOptions> = {
         let mk = mark_section.clone();
         Rc::new(move |f: Rc<dyn Fn(&mut VpnOptions)>| {
             batch(|| {
@@ -484,7 +459,7 @@ pub fn settings_page() -> AnyElement {
             });
         })
     };
-    let change_ports: Rc<dyn Fn(Rc<dyn Fn(&mut NetworkPorts)>)> = {
+    let change_ports: EditSection<NetworkPorts> = {
         let mk = mark_section.clone();
         Rc::new(move |f: Rc<dyn Fn(&mut NetworkPorts)>| {
             batch(|| {
@@ -493,7 +468,7 @@ pub fn settings_page() -> AnyElement {
             });
         })
     };
-    let change_controller: Rc<dyn Fn(Rc<dyn Fn(&mut ControllerAccess)>)> = {
+    let change_controller: EditSection<ControllerAccess> = {
         let mk = mark_section.clone();
         Rc::new(move |f: Rc<dyn Fn(&mut ControllerAccess)>| {
             batch(|| {
@@ -503,398 +478,331 @@ pub fn settings_page() -> AnyElement {
         })
     };
 
+    let prev_info_open = signal(false);
+    let body_structure = computed({
+        let u = ui.clone();
+        move || {
+            let has_cfg = u.client.domains().has(&[DomainName::Config]);
+            let has_prof = profile_sig.with(Option::is_some);
+            let cfg_lock =
+                u.client.pending() > 0 || !u.client.domains().fresh_domains(&[DomainName::Config]);
+            let blocked = conflict.get() || cfg_lock;
+            (
+                has_cfg,
+                has_prof,
+                blocked,
+                cfg_lock,
+                u.chinese.get(),
+                dark(),
+            )
+        }
+    });
+
+    // Keep all Settings TextInputs persistently mounted across keystrokes and 1Hz Traffic ticks.
     let ui_body = ui.clone();
     let rst_body = reset_all.clone();
     let body_el = scroll()
+        .test_id("settings-network-scroll").min_h_0()
         .flex_1()
         .child(dynamic(move || {
-            let u = ui_body.clone();
-            let Some(current) = u.client.state() else {
-                return view().into_element();
-            };
-            let prof_opt = profile_sig.get();
-            if prof_opt.is_none() {
-                let prof_count = u
-                    .client
-                    .domains()
-                    .summary()
-                    .map(|s| s.profile_count)
-                    .unwrap_or(0);
-                let u_go = u.clone();
-                let empty_card = view()
-                    .min_h(px(248.0))
-                    .p(px(24.0))
-                    .border_1()
-                    .border_color(Palette::BORDER)
-                    .rounded(px(radius_card()))
-                    .border_curve(BorderCurve::Continuous)
-                    .items_center()
-                    .justify_center()
-                    .child(empty_state(
-                        IconName::Rss,
-                        if prof_count > 0 {
-                            u.tr("选择一个配置", "Choose a profile")
-                        } else {
-                            u.tr("还没有配置", "No profiles yet")
-                        },
-                        Some(if prof_count > 0 {
-                            u.t(
-                                "你已有配置。在订阅中启用一个后，即可调整它的网络设置。",
-                                "Activate an existing profile in Subscriptions to adjust its network settings.",
-                            )
-                        } else {
-                            u.t(
-                                "导入订阅链接或本地配置文件，即可设置 VPN、DNS 和本地服务。",
-                                "Import a subscription URL or local configuration file to configure VPN, DNS and local services.",
-                            )
-                        }),
-                        Some(action_button(ActionProps {
-                            label: if prof_count > 0 {
-                                u.tr("选择配置", "Choose a profile")
-                            } else {
-                                u.tr("导入配置", "Import profile")
-                            },
-                            kind: ActionKind::Secondary,
-                            on_press: Rc::new(move || {
-                                u_go.navigate(Page::Profiles, None);
-                                if prof_count == 0 {
-                                    u_go.import_intent.update(|v| *v += 1);
-                                }
-                            }),
-                            ..Default::default()
-                        })),
-                    ));
-                return view().p(px(spacing::LG)).child(empty_card).into_element();
-            }
+            let (has_cfg, has_prof, blocked, cfg_lock, _zh, _is_dark) = body_structure.get();
+            untracked(|| {
+                let u = ui_body.clone();
+                if !has_cfg {
+                    return view().into_element();
+                }
+                if !has_prof {
+                    let u_empty = u.clone();
+                    return dynamic(move || {
+                        let prof_count = u_empty
+                            .client
+                            .with_summary(|s| s.map_or(0, |x| x.profile_count));
+                        let u_go = u_empty.clone();
+                        let empty_card = view()
+                            .min_h(px(248.0))
+                            .p(px(24.0))
+                            .border_1()
+                            .border_color(Palette::BORDER)
+                            .rounded(px(radius_card()))
+                            .border_curve(BorderCurve::Continuous)
+                            .items_center()
+                            .justify_center()
+                            .child(empty_state(
+                                IconName::Rss,
+                                if prof_count > 0 {
+                                    u_empty.tr("选择一个配置", "Choose a profile")
+                                } else {
+                                    u_empty.tr("还没有配置", "No profiles yet")
+                                },
+                                Some(if prof_count > 0 {
+                                    u_empty.t(
+                                        "你已有配置。在订阅中启用一个后，即可调整它的网络设置。",
+                                        "Activate an existing profile in Subscriptions to adjust its network settings.",
+                                    )
+                                } else {
+                                    u_empty.t(
+                                        "导入订阅链接或本地配置文件，即可设置 VPN、DNS 和本地服务。",
+                                        "Import a subscription URL or local configuration file to configure VPN, DNS and local services.",
+                                    )
+                                }),
+                                Some(action_button(ActionProps {
+                                    id: Some("settings-choose-profile".to_owned()),
+                                    label: if prof_count > 0 {
+                                        u_empty.tr("选择配置", "Choose a profile")
+                                    } else {
+                                        u_empty.tr("导入配置", "Import profile")
+                                    },
+                                    kind: ActionKind::Secondary,
+                                    on_press: Rc::new(move || {
+                                        u_go.navigate(Page::Profiles, None);
+                                        if prof_count == 0 {
+                                            u_go.import_intent.update(|v| *v += 1);
+                                        }
+                                    }),
+                                    ..Default::default()
+                                })),
+                            ));
+                        view().p(move || px(layout.get().inset)).child(empty_card).into_element()
+                    })
+                    .into_element();
+                }
 
-            let is_conflict = conflict.get();
-            let blocked = is_conflict
-                || u.client.pending() > 0
-                || !u.client.domains().fresh_domains(&[DomainName::Config]);
-            let cfg_lock = u.client.pending() > 0
-                || !u.client.domains().fresh_domains(&[DomainName::Config]);
-            let v_now = vpn.get();
-            let p_now = ports.get();
-            let c_now = controller.get();
+                let mut page_col = view().p(move || px(layout.get().inset)).gap(px(spacing::SECTION));
 
-            let p_busy = preview_busy.get();
-            let p_failed = preview_failed.get();
-            let eng_prev = engine_preview.get();
-            let prev_reasons = preview_reasons.get();
-            let preview_fallback = !p_busy
-                && !p_failed
-                && !eng_prev.is_empty()
-                && v_now.engine != "auto"
-                && normalize_engine(&eng_prev) != normalize_engine(&v_now.engine);
-            let preview_status = if p_busy {
-                u.tr("正在检查内核…", "Checking engine…")
-            } else if p_failed {
-                u.tr("内核检查失败", "Engine check failed")
-            } else if !eng_prev.is_empty() {
-                format!("{}{}", u.t("下次连接：", "Next connection: "), eng_prev)
-            } else {
-                u.tr("尚未检查", "Not checked")
-            };
-
-            let mut page_col = view().p(px(spacing::LG)).gap(px(spacing::SECTION));
-
-            if is_conflict {
                 let rst_c = rst_body.clone();
-                page_col = page_col.child(
-                    view()
-                        .gap(px(spacing::SM))
-                        .child(alert_banner(
+                let u_conf = u.clone();
+                page_col = page_col.child(when(
+                    move || conflict.get(),
+                    move || {
+                        view().gap(px(spacing::SM)).child(alert_banner(
                             StatusTone::Warning,
-                            Some(u.t("配置已变更", "Configuration changed")),
-                            u.tr(
+                            Some(u_conf.t("配置已变更", "Configuration changed")),
+                            u_conf.tr(
                                 "保留了当前草稿。重新载入最新配置后再保存。",
                                 "Your draft is preserved. Reload the latest configuration before saving.",
                             ),
                             vec![action_button(ActionProps {
-                                label: u.tr("丢弃草稿并重新载入", "Discard draft and reload"),
+                                label: u_conf.tr("丢弃草稿并重新载入", "Discard draft and reload"),
                                 kind: ActionKind::Secondary,
-                                on_press: rst_c,
+                                on_press: rst_c.clone(),
                                 ..Default::default()
                             })],
-                        )),
-                );
-            }
-
-            // VPN card
-            let ch_hij = change_vpn.clone();
-            let mut vpn_items = vec![
-                toggle_switch(
-                    None,
-                    u.tr("DNS 劫持", "DNS hijacking"),
-                    None,
-                    move || v_now.dns_hijacking,
-                    cfg_lock,
-                    false,
-                    true,
-                    move |val| {
-                        ch_hij(Rc::new(move |opts| opts.dns_hijacking = val));
+                        ))
                     },
-                ),
-            ];
+                ));
 
-            let prev_info_open = signal(false);
-            let prev_summary_txt = [preview_status.clone(), prev_reasons]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            let mut preview_box = view()
-                .test_id("engine-preview-status")
-                .min_h(px(control_icon()))
-                .flex_row()
-                .items_center()
-                .gap(px(4.0));
-            if !p_busy && (p_failed || preview_fallback) {
-                preview_box = preview_box.child(
-                    text(if p_failed {
-                        u.tr("检查失败", "Check failed")
+                // VPN card
+                let ch_hij = change_vpn.clone();
+                let u_prev_ui = u.clone();
+                let engine_preview_section = dynamic(move || {
+                    let p_busy = preview_busy.get();
+                    let p_failed = preview_failed.get();
+                    let eng_prev = engine_preview.get();
+                    let prev_reasons = preview_reasons.get();
+                    let cur_eng = selected_engine_memo.get();
+                    let preview_fallback = !p_busy
+                        && !p_failed
+                        && !eng_prev.is_empty()
+                        && cur_eng != "auto"
+                        && normalize_engine(&eng_prev) != normalize_engine(&cur_eng);
+                    let preview_status = if p_busy {
+                        u_prev_ui.tr("正在检查内核…", "Checking engine…")
+                    } else if p_failed {
+                        u_prev_ui.tr("内核检查失败", "Engine check failed")
+                    } else if !eng_prev.is_empty() {
+                        format!(
+                            "{}{}",
+                            u_prev_ui.t("下次连接使用 ", "Next connection uses "),
+                            eng_prev
+                        )
                     } else {
-                        format!("{}{}", u.t("下次：", "Next: "), eng_prev)
-                    })
-                    .test_id("engine-preview-warning")
-                    .number_of_lines(1)
-                    .max_w(px(128.0))
-                    .text_size(px(font_xs()))
-                    .line_height(px(20.0))
-                    .text_color(status_colors(StatusTone::Warning).text),
+                        u_prev_ui.tr("尚未检查", "Not checked")
+                    };
+                    let prev_summary_txt = [preview_status.clone(), prev_reasons]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    let warning = !p_busy && (p_failed || preview_fallback);
+                    let mut status = text(preview_status.clone())
+                        .flex_1().min_w_0()
+                        .text_size(px(font_note())).line_height(px(18.0))
+                        .text_color(if warning { status_colors(StatusTone::Warning).text } else { Palette::MUTED });
+                    if warning {
+                        status = status.test_id("engine-preview-warning");
+                    }
+                    let mut preview_box = view()
+                        .test_id("engine-preview-status")
+                        .min_h(px(control_icon()))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(spacing::SM))
+                        .child(status);
+                    preview_box = preview_box.child(icon_button(IconBtnProps {
+                        id: Some("engine-preview-details".to_owned()),
+                        icon: if p_failed || preview_fallback {
+                            IconName::TriangleAlert
+                        } else {
+                            IconName::Info
+                        },
+                        label: format!("{preview_status} · {}", u_prev_ui.t("查看详情", "View details")),
+                        large: false,
+                        loading: p_busy,
+                        disabled: p_busy,
+                        on_press: Rc::new(move || prev_info_open.update(|v| *v = !*v)),
+                    }));
+
+                    view()
+                        .gap(px(spacing::XS))
+                        .child(preview_box)
+                        .child(when(
+                            {
+                                let pst_w = prev_summary_txt.clone();
+                                move || prev_info_open.get() && !pst_w.is_empty()
+                            },
+                            {
+                                let pst = prev_summary_txt;
+                                move || {
+                                    page_error(Some("engine-preview-info"), pst.clone(), p_failed)
+                                }
+                            },
+                        ))
+                        .into_element()
+                });
+
+                let ch_eng = change_vpn.clone();
+                let ch_stk = change_vpn.clone();
+
+                let mut mtu_fp = FieldProps::with_signal("MTU", mtu);
+                mtu_fp.id = Some("vpn-mtu".to_owned());
+                mtu_fp.placeholder = Some("1500".to_owned());
+                mtu_fp.keyboard_type = KeyboardType::Number;
+                mtu_fp.disabled = blocked;
+                let mk_mtu = mark_section.clone();
+                mtu_fp.on_change = Rc::new(move |val| {
+                    if val == mtu.get_untracked() {
+                        return;
+                    }
+                    mtu.set(val);
+                    mk_mtu(Section::Vpn);
+                });
+
+                let mut tr_fp = FieldProps::with_signal(
+                    u.tr("通过 VPN 的应用", "Applications through VPN"),
+                    trusted_sig,
                 );
-            }
-            preview_box = preview_box.child(icon_button(IconBtnProps {
-                id: Some("engine-preview-details".to_owned()),
-                icon: if p_failed || preview_fallback {
-                    IconName::TriangleAlert
-                } else {
-                    IconName::Info
-                },
-                label: format!("{preview_status}，{}", u.t("查看详情", "View details")),
-                large: false,
-                loading: false,
-                disabled: p_busy,
-                on_press: Rc::new(move || prev_info_open.update(|v| *v = !*v)),
-            }));
+                tr_fp.placeholder = Some("com.easy.hmos.abroad".to_owned());
+                let ch_tr = change_vpn.clone();
+                tr_fp.on_change = Rc::new(move |t| {
+                    trusted_sig.set(t.clone());
+                    let list = split_lines(&t);
+                    ch_tr(Rc::new(move |opts| {
+                        opts.trusted_applications = Some(list.clone());
+                    }));
+                });
 
-            let ch_eng = change_vpn.clone();
-            let eng_val = normalize_engine(&v_now.engine).to_owned();
-            vpn_items.push(
-                view()
-                    .gap(px(spacing::XS))
-                    .child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(hint_text(u.tr("VPN 内核", "VPN engine"), false))
-                            .child(preview_box),
-                    )
-                    .child(when(
-                        {
-                            let pst_w = prev_summary_txt.clone();
-                            move || prev_info_open.get() && !pst_w.is_empty()
-                        },
-                        {
-                            let pst = prev_summary_txt;
-                            move || page_error(Some("engine-preview-info"), pst.clone(), p_failed)
-                        },
-                    ))
-                    .child(select_menu(
-                        Some("vpn-engine"),
-                        u.tr("VPN 内核", "VPN engine"),
-                        move || eng_val.clone(),
-                        vec![
-                            ChoiceOption::simple("auto", u.tr("自动选择", "Automatic")),
-                            ChoiceOption::simple("mihomo", "mihomo"),
-                            ChoiceOption::simple("singbox", "sing-box"),
-                            ChoiceOption::simple("meow", "meow-rs"),
-                        ],
-                        cfg_lock,
-                        move |eng| ch_eng(Rc::new(move |opts| opts.engine = eng.clone())),
-                    ))
-                    .into_element(),
-            );
+                let mut bl_fp = FieldProps::with_signal(
+                    u.tr("绕过 VPN 的应用", "Applications bypassing VPN"),
+                    blocked_sig,
+                );
+                bl_fp.placeholder = Some("com.huawei.hmos.browser".to_owned());
+                let ch_bl = change_vpn.clone();
+                bl_fp.on_change = Rc::new(move |t| {
+                    blocked_sig.set(t.clone());
+                    let list = split_lines(&t);
+                    ch_bl(Rc::new(move |opts| {
+                        opts.blocked_applications = Some(list.clone());
+                    }));
+                });
 
-            let ch_stk = change_vpn.clone();
-            let stk_val = v_now.stack.clone();
-            vpn_items.push(select_menu(
-                Some("vpn-stack"),
-                u.tr("网络栈", "Network stack"),
-                move || stk_val.clone(),
-                vec![
-                    ChoiceOption::simple("netstack-smoltcp", "smoltcp"),
-                    ChoiceOption::simple("lwip", "lwIP"),
-                ],
-                cfg_lock,
-                move |stk| ch_stk(Rc::new(move |opts| opts.stack = stk.clone())),
-            ));
+                let app_list_flags = computed(move || {
+                    vpn.with(|v| {
+                        (
+                            v.trusted_applications
+                                .as_ref()
+                                .is_some_and(|list| !list.is_empty()),
+                            v.blocked_applications
+                                .as_ref()
+                                .is_some_and(|list| !list.is_empty()),
+                        )
+                    })
+                });
+                let ch_ab = change_vpn.clone();
+                let ch_clr = change_vpn.clone();
+                let u_apps = u.clone();
+                let app_preset_row = dynamic(move || {
+                    let (has_tr, has_bl) = app_list_flags.get();
+                    let ch_ab = ch_ab.clone();
+                    let ch_clr = ch_clr.clone();
+                    action_row(vec![
+                        action_button(ActionProps {
+                            label: u_apps.tr("选择出境易容器", "Select the Abroad Easy container"),
+                            kind: ActionKind::Secondary,
+                            disabled: cfg_lock,
+                            on_press: Rc::new(move || {
+                                trusted_sig.set("com.easy.hmos.abroad".to_owned());
+                                blocked_sig.set(String::new());
+                                ch_ab(Rc::new(|opts| {
+                                    opts.trusted_applications =
+                                        Some(vec!["com.easy.hmos.abroad".to_owned()]);
+                                    opts.blocked_applications = Some(Vec::new());
+                                }));
+                            }),
+                            ..Default::default()
+                        }),
+                        action_button(ActionProps {
+                            label: u_apps.tr("清除应用限制", "Clear application restrictions"),
+                            kind: ActionKind::Secondary,
+                            disabled: cfg_lock || (!has_tr && !has_bl),
+                            on_press: Rc::new(move || {
+                                trusted_sig.set(String::new());
+                                blocked_sig.set(String::new());
+                                ch_clr(Rc::new(|opts| {
+                                    opts.trusted_applications = Some(Vec::new());
+                                    opts.blocked_applications = Some(Vec::new());
+                                }));
+                            }),
+                            ..Default::default()
+                        }),
+                    ])
+                })
+                .into_element();
 
-            let mut mtu_fp = FieldProps::with_signal("MTU", mtu);
-            mtu_fp.id = Some("vpn-mtu".to_owned());
-            mtu_fp.placeholder = Some("1500".to_owned());
-            mtu_fp.keyboard_type = KeyboardType::Number;
-            mtu_fp.disabled = blocked;
-            let mk_mtu = mark_section.clone();
-            mtu_fp.on_change = Rc::new(move |val| {
-                if val == mtu.get_untracked() {
-                    return;
-                }
-                mtu.set(val);
-                mk_mtu(Section::Vpn);
-            });
-            vpn_items.push(text_field(mtu_fp));
-            vpn_items.push(
-                when(
-                    move || dirty.with(|s| s.contains(&Section::Vpn)) && !valid_mtu_str(&mtu.get()),
-                    {
-                        let u_err = u.clone();
-                        move || {
-                            hint_text(
-                                u_err.tr(
-                                    "MTU 必须是 1280–65535 的整数。",
-                                    "MTU must be an integer from 1280 to 65535.",
-                                ),
-                                true,
-                            )
-                        }
-                    },
-                )
-                .into_element(),
-            );
-            vpn_items.push(separator());
-
-            if v_now.system_proxy {
-                vpn_items.push(hint_text(
-                    u.tr(
-                        "当前平台不支持系统 HTTP 代理。",
-                        "System HTTP proxy is unsupported on this platform.",
-                    ),
-                    true,
-                ));
-                let ch_sp = change_vpn.clone();
-                vpn_items.push(action_button(ActionProps {
-                    label: u.tr("移除不支持的系统代理设置", "Remove unsupported system proxy setting"),
-                    kind: ActionKind::Secondary,
-                    on_press: Rc::new(move || ch_sp(Rc::new(|opts| opts.system_proxy = false))),
-                    ..Default::default()
-                }));
-            }
-            if v_now.allow_bypass {
-                vpn_items.push(hint_text(
-                    u.tr(
-                        "当前平台不支持绕过 VPN。",
-                        "VPN bypass is unsupported on this platform.",
-                    ),
-                    true,
-                ));
-                let ch_bp = change_vpn.clone();
-                vpn_items.push(action_button(ActionProps {
-                    label: u.tr("移除不支持的绕过设置", "Remove unsupported bypass setting"),
-                    kind: ActionKind::Secondary,
-                    on_press: Rc::new(move || ch_bp(Rc::new(|opts| opts.allow_bypass = false))),
-                    ..Default::default()
-                }));
-            }
-
-            let mut tr_fp =
-                FieldProps::with_signal(u.tr("通过 VPN 的应用", "Applications through VPN"), trusted_sig);
-            tr_fp.placeholder = Some("com.easy.hmos.abroad".to_owned());
-            let ch_tr = change_vpn.clone();
-            tr_fp.on_change = Rc::new(move |t| {
-                trusted_sig.set(t.clone());
-                let list = split_lines(&t);
-                ch_tr(Rc::new(move |opts| {
-                    opts.trusted_applications = Some(list.clone());
-                }));
-            });
-            vpn_items.push(text_field(tr_fp));
-
-            let mut bl_fp =
-                FieldProps::with_signal(u.tr("绕过 VPN 的应用", "Applications bypassing VPN"), blocked_sig);
-            bl_fp.placeholder = Some("com.huawei.hmos.browser".to_owned());
-            let ch_bl = change_vpn.clone();
-            bl_fp.on_change = Rc::new(move |t| {
-                blocked_sig.set(t.clone());
-                let list = split_lines(&t);
-                ch_bl(Rc::new(move |opts| {
-                    opts.blocked_applications = Some(list.clone());
-                }));
-            });
-            vpn_items.push(text_field(bl_fp));
-            vpn_items.push(hint_text(
-                u.tr(
-                    "白名单与绕过名单二选一，逗号分隔",
-                    "Use either allow or bypass list, comma-separated",
-                ),
-                false,
-            ));
-
-            let has_tr = v_now
-                .trusted_applications
-                .as_ref()
-                .is_some_and(|v| !v.is_empty());
-            let has_bl = v_now
-                .blocked_applications
-                .as_ref()
-                .is_some_and(|v| !v.is_empty());
-            let ch_ab = change_vpn.clone();
-            let ch_clr = change_vpn.clone();
-            vpn_items.push(action_row(vec![
-                action_button(ActionProps {
-                    label: u.tr("选择出境易容器", "Select the Abroad Easy container"),
-                    kind: ActionKind::Secondary,
-                    disabled: cfg_lock,
-                    on_press: Rc::new(move || {
-                        trusted_sig.set("com.easy.hmos.abroad".to_owned());
-                        blocked_sig.set(String::new());
-                        ch_ab(Rc::new(|opts| {
-                            opts.trusted_applications = Some(vec!["com.easy.hmos.abroad".to_owned()]);
-                            opts.blocked_applications = Some(Vec::new());
-                        }));
-                    }),
-                    ..Default::default()
-                }),
-                action_button(ActionProps {
-                    label: u.tr("清除应用限制", "Clear application restrictions"),
-                    kind: ActionKind::Secondary,
-                    disabled: cfg_lock || (!has_tr && !has_bl),
-                    on_press: Rc::new(move || {
-                        trusted_sig.set(String::new());
-                        blocked_sig.set(String::new());
-                        ch_clr(Rc::new(|opts| {
-                            opts.trusted_applications = Some(Vec::new());
-                            opts.blocked_applications = Some(Vec::new());
-                        }));
-                    }),
-                    ..Default::default()
-                }),
-            ]));
-            vpn_items.push(separator());
-
-            let sv_vpn = save_section.clone();
-            let u_vpn_act = u.clone();
-            let st_opts_vpn = current.vpn_options.clone();
-            vpn_items.push(
-                dynamic(move || {
+                let sv_vpn = save_section.clone();
+                let u_vpn_act = u.clone();
+                let vpn_save_row = dynamic(move || {
                     let dirty_now = dirty.with(|s| s.contains(&Section::Vpn));
                     let valid_mtu = valid_mtu_str(&mtu.get());
+                    let (has_tr, has_bl) = app_list_flags.get();
                     let u_pend = u_vpn_act.client.pending();
                     let mut vpn_foot_btns = Vec::new();
                     if dirty_now {
-                        let o = st_opts_vpn.clone();
+                        let c_rst = u_vpn_act.client.clone();
                         vpn_foot_btns.push(action_button(ActionProps {
                             label: u_vpn_act.tr("重置", "Reset"),
                             kind: ActionKind::Secondary,
                             small: true,
                             disabled: u_pend > 0,
                             on_press: Rc::new(move || {
-                                let o = o.clone();
+                                let o = c_rst
+                                    .with_config_untracked(|c| c.map(|x| x.vpn_options.clone()))
+                                    .unwrap_or_default();
                                 batch(|| {
                                     vpn.set(o.clone());
                                     mtu.set(o.mtu.to_string());
+                                    trusted_sig.set(
+                                        o.trusted_applications
+                                            .as_ref()
+                                            .map(|v| v.join(", "))
+                                            .unwrap_or_default(),
+                                    );
+                                    blocked_sig.set(
+                                        o.blocked_applications
+                                            .as_ref()
+                                            .map(|v| v.join(", "))
+                                            .unwrap_or_default(),
+                                    );
                                     dirty.update(|set| {
                                         set.remove(&Section::Vpn);
                                     });
@@ -908,6 +816,7 @@ pub fn settings_page() -> AnyElement {
                         id: Some("save-vpn".to_owned()),
                         label: u_vpn_act.tr("保存 VPN 设置", "Save VPN settings"),
                         kind: ActionKind::Primary,
+                        icon: Some(IconName::Save),
                         loading: u_vpn_act.client.is_pending("settings.vpn"),
                         disabled: blocked || !dirty_now || !valid_mtu || (has_tr && has_bl),
                         on_press: Rc::new(move || sv(Section::Vpn)),
@@ -915,269 +824,428 @@ pub fn settings_page() -> AnyElement {
                     }));
                     action_row(vpn_foot_btns)
                 })
-                .into_element(),
-            );
+                .into_element();
 
-            page_col = page_col.child(card(
-                Some(u.t("VPN 基础", "VPN basics")),
-                None,
-                None,
-                false,
-                vpn_items,
-            ));
-
-            // Network card
-            let mut mixed_fp = FieldProps::with_signal(u.tr("混合代理端口", "Mixed proxy port"), mixed_port);
-            mixed_fp.placeholder = Some("7890".to_owned());
-            mixed_fp.keyboard_type = KeyboardType::Number;
-            let mk_mp = mark_section.clone();
-            mixed_fp.on_change = Rc::new(move |v| {
-                mixed_port.set(v);
-                mk_mp(Section::Network);
-            });
-
-            let mut ctrl_fp = FieldProps::with_signal(u.tr("控制器端口", "Controller port"), controller_port);
-            ctrl_fp.placeholder = Some("9090".to_owned());
-            ctrl_fp.keyboard_type = KeyboardType::Number;
-            let mk_cp = mark_section.clone();
-            ctrl_fp.on_change = Rc::new(move |v| {
-                controller_port.set(v);
-                mk_cp(Section::Network);
-            });
-
-            let ch_pm = change_ports.clone();
-            let ch_pc = change_ports.clone();
-            let ch_cl = change_controller.clone();
-            let u_cp_row = u.clone();
-
-            let mut net_items = vec![
-                toggle_switch(
-                    None,
-                    u.tr("启用混合代理服务", "Enable mixed proxy service"),
-                    None,
-                    move || p_now.mixed_enabled,
-                    false,
-                    false,
-                    true,
-                    move |val| ch_pm(Rc::new(move |p| p.mixed_enabled = val)),
-                ),
-                text_field(mixed_fp),
-                when(
-                    move || {
-                        dirty.with(|s| s.contains(&Section::Network))
-                            && !valid_port_str(&mixed_port.get())
-                    },
-                    {
-                        let u_e = u.clone();
+                let vpn_items = vec![
+                    toggle_switch(
+                        Some("vpn-dns-hijack"),
+                        u.tr("DNS 劫持", "DNS hijacking"),
+                        None,
+                        move || vpn.with(|v| v.dns_hijacking),
+                        cfg_lock,
+                        ChoiceRow::Divided,
+                        move |val| {
+                            ch_hij(Rc::new(move |opts| opts.dns_hijacking = val));
+                        },
+                    ),
+                    view()
+                        .gap(px(spacing::XS))
+                        .child(select_menu(
+                            Some("vpn-engine"),
+                            u.tr("VPN 内核", "VPN engine"),
+                            move || normalize_engine(&selected_engine_memo.get()).to_owned(),
+                            vec![
+                                ChoiceOption::simple("auto", u.tr("自动选择", "Automatic")),
+                                ChoiceOption::simple("mihomo", "mihomo"),
+                                ChoiceOption::simple("singbox", "sing-box"),
+                                ChoiceOption::simple("meow", "meow-rs"),
+                            ],
+                            cfg_lock,
+                            move |eng| ch_eng(Rc::new(move |opts| opts.engine = eng.clone())),
+                        ))
+                        .child(engine_preview_section)
+                        .into_element(),
+                    select_menu(
+                        Some("vpn-stack"),
+                        u.tr("网络栈", "Network stack"),
+                        move || vpn.with(|v| v.stack.clone()),
+                        vec![
+                            ChoiceOption::simple("netstack-smoltcp", "smoltcp"),
+                            ChoiceOption::simple("lwip", "lwIP"),
+                        ],
+                        cfg_lock,
+                        move |stk| ch_stk(Rc::new(move |opts| opts.stack = stk.clone())),
+                    ),
+                    hint_text(u.tr("网络栈仅对 meow-rs 生效。", "The network stack applies only to meow-rs."), false),
+                    text_field(mtu_fp),
+                    when(
                         move || {
-                            hint_text(
-                                u_e.tr(
-                                    "端口必须是 1024–65535 的整数。",
-                                    "Port must be an integer from 1024 to 65535.",
-                                ),
-                                true,
-                            )
+                            dirty.with(|s| s.contains(&Section::Vpn)) && !valid_mtu_str(&mtu.get())
+                        },
+                        {
+                            let u_err = u.clone();
+                            move || {
+                                hint_text(
+                                    u_err.tr(
+                                        "MTU 必须是 1280–65535 的整数。",
+                                        "MTU must be an integer from 1280 to 65535.",
+                                    ),
+                                    true,
+                                )
+                            }
+                        },
+                    )
+                    .into_element(),
+                    separator(),
+                    when(
+                        move || vpn.with(|v| v.system_proxy),
+                        {
+                            let u_sp = u.clone();
+                            let ch_sp = change_vpn.clone();
+                            move || {
+                                let ch_sp = ch_sp.clone();
+                                view()
+                                    .gap(px(spacing::SM))
+                                    .child(hint_text(
+                                        u_sp.tr(
+                                            "当前平台不支持系统 HTTP 代理。",
+                                            "System HTTP proxy is unsupported on this platform.",
+                                        ),
+                                        true,
+                                    ))
+                                    .child(action_button(ActionProps {
+                                        label: u_sp.tr(
+                                            "移除不支持的系统代理设置",
+                                            "Remove unsupported system proxy setting",
+                                        ),
+                                        kind: ActionKind::Secondary,
+                                        on_press: Rc::new(move || {
+                                            ch_sp(Rc::new(|opts| opts.system_proxy = false))
+                                        }),
+                                        ..Default::default()
+                                    }))
+                            }
+                        },
+                    )
+                    .into_element(),
+                    when(
+                        move || vpn.with(|v| v.allow_bypass),
+                        {
+                            let u_bp = u.clone();
+                            let ch_bp = change_vpn.clone();
+                            move || {
+                                let ch_bp = ch_bp.clone();
+                                view()
+                                    .gap(px(spacing::SM))
+                                    .child(hint_text(
+                                        u_bp.tr(
+                                            "当前平台不支持绕过 VPN。",
+                                            "VPN bypass is unsupported on this platform.",
+                                        ),
+                                        true,
+                                    ))
+                                    .child(action_button(ActionProps {
+                                        label: u_bp.tr(
+                                            "移除不支持的绕过设置",
+                                            "Remove unsupported bypass setting",
+                                        ),
+                                        kind: ActionKind::Secondary,
+                                        on_press: Rc::new(move || {
+                                            ch_bp(Rc::new(|opts| opts.allow_bypass = false))
+                                        }),
+                                        ..Default::default()
+                                    }))
+                            }
+                        },
+                    )
+                    .into_element(),
+                    text_field(tr_fp),
+                    text_field(bl_fp),
+                    hint_text(
+                        u.tr(
+                            "白名单与绕过名单二选一，逗号分隔",
+                            "Use either allow or bypass list, comma-separated",
+                        ),
+                        false,
+                    ),
+                    app_preset_row,
+                    separator(),
+                    vpn_save_row,
+                ];
+
+                page_col = page_col.child(card(
+                    Some(u.t("VPN 基础", "VPN basics")),
+                    None,
+                    None,
+                    false,
+                    vpn_items,
+                ));
+
+                // Network card
+                let mut mixed_fp =
+                    FieldProps::with_signal(u.tr("混合代理端口", "Mixed proxy port"), mixed_port);
+                mixed_fp.placeholder = Some("7890".to_owned());
+                mixed_fp.keyboard_type = KeyboardType::Number;
+                let mk_mp = mark_section.clone();
+                mixed_fp.on_change = Rc::new(move |v| {
+                    mixed_port.set(v);
+                    mk_mp(Section::Network);
+                });
+
+                let mut ctrl_fp = FieldProps::with_signal(
+                    u.tr("控制器端口", "Controller port"),
+                    controller_port,
+                );
+                ctrl_fp.placeholder = Some("9090".to_owned());
+                ctrl_fp.keyboard_type = KeyboardType::Number;
+                let mk_cp = mark_section.clone();
+                ctrl_fp.on_change = Rc::new(move |v| {
+                    controller_port.set(v);
+                    mk_cp(Section::Network);
+                });
+
+                let ch_pm = change_ports.clone();
+                let ch_pc = change_ports.clone();
+                let ch_cl = change_controller.clone();
+                let u_cp_row = u.clone();
+
+                let allow_lan_details = when(
+                    move || controller.with(|c| c.allow_lan),
+                    {
+                        let u_lan = u.clone();
+                        move || {
+                            let u_sec = u_lan.clone();
+                            dynamic(move || {
+                                let sec_val = controller
+                                    .with(|c| c.secret.clone().unwrap_or_default());
+                                let has_sec = !sec_val.is_empty();
+                                let ui_sec = u_sec.clone();
+                                let sec_msg = u_sec.tr("已复制访问密钥", "Access secret copied");
+                                let u_row = u_sec.clone();
+                                view()
+                                    .gap(px(spacing::SM))
+                                    .child(dynamic(move || {
+                                        detail_row(
+                                            None,
+                                            u_row.t("局域网访问", "LAN access"),
+                                            format!(
+                                                "{}:{}",
+                                                u_row.t(
+                                                    "使用设备局域网 IP",
+                                                    "Use the device LAN IP"
+                                                ),
+                                                controller_port.get()
+                                            ),
+                                            None,
+                                            false,
+                                            false,
+                                        )
+                                    }))
+                                    .child(hint_text("Authorization: Bearer <secret>", false))
+                                    .child(detail_row(
+                                        None,
+                                        u_sec.t("访问密钥", "Access secret"),
+                                        if has_sec { "••••••••" } else { "—" },
+                                        None,
+                                        false,
+                                        false,
+                                    ))
+                                    .child(action_button(ActionProps {
+                                        label: u_sec.tr("复制", "Copy"),
+                                        kind: ActionKind::Secondary,
+                                        small: true,
+                                        disabled: !has_sec,
+                                        on_press: Rc::new(move || {
+                                            copy_text(&ui_sec, &sec_val, &sec_msg)
+                                        }),
+                                        ..Default::default()
+                                    }))
+                            })
                         }
                     },
                 )
-                .into_element(),
-                separator(),
-                toggle_switch(
-                    None,
-                    u.tr("启用 Controller 服务", "Enable controller service"),
-                    None,
-                    move || p_now.controller_enabled,
-                    false,
-                    false,
-                    true,
-                    move |val| ch_pc(Rc::new(move |p| p.controller_enabled = val)),
-                ),
-                text_field(ctrl_fp),
-                when(
-                    move || {
-                        dirty.with(|s| s.contains(&Section::Network))
-                            && (!valid_port_str(&controller_port.get())
-                                || mixed_port.get().trim() == controller_port.get().trim())
-                    },
-                    {
-                        let u_e = u.clone();
+                .into_element();
+
+                let sv_net = save_section.clone();
+                let u_net_act = u.clone();
+                let net_items = vec![
+                    toggle_switch(
+                        None,
+                        u.tr("启用混合代理服务", "Enable mixed proxy service"),
+                        None,
+                        move || ports.with(|p| p.mixed_enabled),
+                        false,
+                        ChoiceRow::Divided,
+                        move |val| ch_pm(Rc::new(move |p| p.mixed_enabled = val)),
+                    ),
+                    text_field(mixed_fp),
+                    when(
                         move || {
-                            hint_text(
-                                if !valid_port_str(&controller_port.get()) {
+                            dirty.with(|s| s.contains(&Section::Network))
+                                && !valid_port_str(&mixed_port.get())
+                        },
+                        {
+                            let u_e = u.clone();
+                            move || {
+                                hint_text(
                                     u_e.tr(
                                         "端口必须是 1024–65535 的整数。",
                                         "Port must be an integer from 1024 to 65535.",
-                                    )
-                                } else {
-                                    u_e.tr(
-                                        "控制器端口不能与混合代理端口相同。",
-                                        "Controller port must differ from mixed proxy port.",
-                                    )
-                                },
-                                true,
-                            )
-                        }
-                    },
-                )
-                .into_element(),
-                separator(),
-                toggle_switch(
-                    None,
-                    u.tr("允许局域网访问", "Allow LAN access"),
-                    None,
-                    move || c_now.allow_lan,
-                    false,
-                    false,
-                    true,
-                    move |val| ch_cl(Rc::new(move |c| c.allow_lan = val)),
-                ),
-                dynamic(move || {
-                    detail_row(
-                        None,
-                        u_cp_row.t("应用内部地址", "Internal address"),
-                        &format!("127.0.0.1:{}", controller_port.get()),
-                        None,
-                        false,
-                        false,
+                                    ),
+                                    true,
+                                )
+                            }
+                        },
                     )
-                })
-                .into_element(),
-            ];
-
-            if c_now.allow_lan {
-                let has_sec = c_now.secret.as_deref().is_some_and(|s| !s.is_empty());
-                let ui_sec = u.clone();
-                let sec_val = c_now.secret.clone().unwrap_or_default();
-                let sec_msg = u.tr("已复制访问密钥", "Access secret copied");
-                let u_lan = u.clone();
-                net_items.push(
+                    .into_element(),
+                    separator(),
+                    toggle_switch(
+                        None,
+                        u.tr("启用 Controller 服务", "Enable controller service"),
+                        None,
+                        move || ports.with(|p| p.controller_enabled),
+                        false,
+                        ChoiceRow::Divided,
+                        move |val| ch_pc(Rc::new(move |p| p.controller_enabled = val)),
+                    ),
+                    text_field(ctrl_fp),
+                    when(
+                        move || {
+                            dirty.with(|s| s.contains(&Section::Network))
+                                && (!valid_port_str(&controller_port.get())
+                                    || mixed_port.get().trim() == controller_port.get().trim())
+                        },
+                        {
+                            let u_e = u.clone();
+                            move || {
+                                hint_text(
+                                    if !valid_port_str(&controller_port.get()) {
+                                        u_e.tr(
+                                            "端口必须是 1024–65535 的整数。",
+                                            "Port must be an integer from 1024 to 65535.",
+                                        )
+                                    } else {
+                                        u_e.tr(
+                                            "控制器端口不能与混合代理端口相同。",
+                                            "Controller port must differ from mixed proxy port.",
+                                        )
+                                    },
+                                    true,
+                                )
+                            }
+                        },
+                    )
+                    .into_element(),
+                    separator(),
+                    toggle_switch(
+                        None,
+                        u.tr("允许局域网访问", "Allow LAN access"),
+                        None,
+                        move || controller.with(|c| c.allow_lan),
+                        false,
+                        ChoiceRow::Divided,
+                        move |val| ch_cl(Rc::new(move |c| c.allow_lan = val)),
+                    ),
                     dynamic(move || {
                         detail_row(
                             None,
-                            u_lan.t("局域网访问", "LAN access"),
-                            &format!(
-                                "{}:{}",
-                                u_lan.t("使用设备局域网 IP", "Use the device LAN IP"),
-                                controller_port.get()
-                            ),
+                            u_cp_row.t("应用内部地址", "Internal address"),
+                            format!("127.0.0.1:{}", controller_port.get()),
                             None,
                             false,
                             false,
                         )
                     })
                     .into_element(),
-                );
-                net_items.push(hint_text("Authorization: Bearer <secret>", false));
-                net_items.push(detail_row(
-                    None,
-                    u.t("访问密钥", "Access secret"),
-                    if has_sec { "••••••••" } else { "—" },
-                    None,
-                    false,
-                    false,
-                ));
-                net_items.push(action_button(ActionProps {
-                    label: u.tr("复制", "Copy"),
-                    kind: ActionKind::Secondary,
-                    small: true,
-                    disabled: !has_sec,
-                    on_press: Rc::new(move || copy_text(&ui_sec, &sec_val, &sec_msg)),
-                    ..Default::default()
-                }));
-            }
-            let sv_net = save_section.clone();
-            let u_net_act = u.clone();
-            net_items.push(separator());
-            net_items.push(
-                dynamic(move || {
-                    let dirty_net = dirty.with(|s| s.contains(&Section::Network));
-                    let mp_s = mixed_port.get();
-                    let cp_s = controller_port.get();
-                    let valid_network = valid_port_str(&mp_s)
-                        && valid_port_str(&cp_s)
-                        && mp_s.trim() != cp_s.trim();
-                    let sv = sv_net.clone();
-                    action_row(vec![action_button(ActionProps {
-                        id: Some("save-network".to_owned()),
-                        label: u_net_act.tr("保存网络设置", "Save network settings"),
-                        kind: ActionKind::Primary,
-                        loading: u_net_act.client.is_pending("settings.network"),
-                        disabled: blocked || !dirty_net || !valid_network,
-                        on_press: Rc::new(move || sv(Section::Network)),
-                        ..Default::default()
-                    })])
-                })
-                .into_element(),
-            );
-
-            page_col = page_col.child(card(
-                Some(u.t("网络端口与控制器", "Network ports and controller")),
-                None,
-                None,
-                false,
-                net_items,
-            ));
-
-            // DNS card
-            let mut ds_fp = FieldProps::with_signal(u.tr("上游 DNS", "Upstream DNS"), dns_servers);
-            ds_fp.multiline = true;
-            let mk_ds = mark_section.clone();
-            ds_fp.on_change = Rc::new(move |v| {
-                dns_servers.set(v);
-                mk_ds(Section::Dns);
-            });
-
-            let mut fb_fp = FieldProps::with_signal(u.tr("备用 DNS", "Fallback DNS"), fallbacks);
-            fb_fp.multiline = true;
-            let mk_fb = mark_section.clone();
-            fb_fp.on_change = Rc::new(move |v| {
-                fallbacks.set(v);
-                mk_fb(Section::Dns);
-            });
-
-            let mut pl_fp = FieldProps::with_signal(
-                u.tr("分流策略（匹配项=服务器）", "Policy, matcher=servers"),
-                policy,
-            );
-            pl_fp.multiline = true;
-            pl_fp.placeholder = Some("geosite:cn=223.5.5.5,119.29.29.29".to_owned());
-            let mk_pl = mark_section.clone();
-            pl_fp.on_change = Rc::new(move |v| {
-                policy.set(v);
-                mk_pl(Section::Dns);
-            });
-
-            let sv_dns = save_section.clone();
-            let u_dns_act = u.clone();
-            page_col = page_col.child(card(
-                Some("DNS"),
-                None,
-                None,
-                false,
-                vec![
-                    text_field(ds_fp),
-                    text_field(fb_fp),
-                    text_field(pl_fp),
+                    allow_lan_details,
                     separator(),
                     dynamic(move || {
-                        let dirty_dns = dirty.with(|s| s.contains(&Section::Dns));
-                        let dns_ok = !dns_servers.get().trim().is_empty();
-                        let sv = sv_dns.clone();
+                        let dirty_net = dirty.with(|s| s.contains(&Section::Network));
+                        let mp_s = mixed_port.get();
+                        let cp_s = controller_port.get();
+                        let valid_network = valid_port_str(&mp_s)
+                            && valid_port_str(&cp_s)
+                            && mp_s.trim() != cp_s.trim();
+                        let sv = sv_net.clone();
                         action_row(vec![action_button(ActionProps {
-                            id: Some("save-dns".to_owned()),
-                            label: u_dns_act.tr("保存 DNS 设置", "Save DNS settings"),
+                            id: Some("save-network".to_owned()),
+                            label: u_net_act.tr("保存网络设置", "Save network settings"),
                             kind: ActionKind::Primary,
-                            loading: u_dns_act.client.is_pending("settings.dns"),
-                            disabled: blocked || !dirty_dns || !dns_ok,
-                            on_press: Rc::new(move || sv(Section::Dns)),
+                            icon: Some(IconName::Save),
+                            loading: u_net_act.client.is_pending("settings.network"),
+                            disabled: blocked || !dirty_net || !valid_network,
+                            on_press: Rc::new(move || sv(Section::Network)),
                             ..Default::default()
                         })])
                     })
                     .into_element(),
-                ],
-            ));
+                ];
 
-            page_col.into_element()
+                page_col = page_col.child(card(
+                    Some(u.t("网络端口与控制器", "Network ports and controller")),
+                    None,
+                    None,
+                    false,
+                    net_items,
+                ));
+
+                // DNS card
+                let mut ds_fp =
+                    FieldProps::with_signal(u.tr("上游 DNS", "Upstream DNS"), dns_servers);
+                ds_fp.multiline = true;
+                let mk_ds = mark_section.clone();
+                ds_fp.on_change = Rc::new(move |v| {
+                    dns_servers.set(v);
+                    mk_ds(Section::Dns);
+                });
+
+                let mut fb_fp =
+                    FieldProps::with_signal(u.tr("备用 DNS", "Fallback DNS"), fallbacks);
+                fb_fp.multiline = true;
+                let mk_fb = mark_section.clone();
+                fb_fp.on_change = Rc::new(move |v| {
+                    fallbacks.set(v);
+                    mk_fb(Section::Dns);
+                });
+
+                let mut pl_fp = FieldProps::with_signal(
+                    u.tr("分流策略（匹配项=服务器）", "Policy, matcher=servers"),
+                    policy,
+                );
+                pl_fp.id = Some("dns-policy".to_owned());
+                pl_fp.multiline = true;
+                pl_fp.placeholder = Some("geosite:cn=223.5.5.5,119.29.29.29".to_owned());
+                let mk_pl = mark_section.clone();
+                pl_fp.on_change = Rc::new(move |v| {
+                    policy.set(v);
+                    mk_pl(Section::Dns);
+                });
+
+                let policy_error = u.tr("每行填写匹配项和服务器，用等号连接。", "Use matcher=server on each line.");
+                let sv_dns = save_section.clone();
+                let u_dns_act = u.clone();
+                page_col = page_col.child(card(
+                    Some("DNS"),
+                    None,
+                    None,
+                    false,
+                    vec![
+                        text_field(ds_fp),
+                        text_field(fb_fp),
+                        text_field(pl_fp),
+                        when(move || policy_invalid.get(), move || view().test_id("dns-policy-error").child(hint_text(policy_error.clone(), true))).into_element(),
+                        separator(),
+                        dynamic(move || {
+                            let dirty_dns = dirty.with(|s| s.contains(&Section::Dns));
+                            let dns_ok = !dns_servers.with(|s| s.trim().is_empty());
+                            let sv = sv_dns.clone();
+                            action_row(vec![action_button(ActionProps {
+                                id: Some("save-dns".to_owned()),
+                                label: u_dns_act.tr("保存 DNS 设置", "Save DNS settings"),
+                                kind: ActionKind::Primary,
+                                icon: Some(IconName::Save),
+                                loading: u_dns_act.client.is_pending("settings.dns"),
+                                disabled: blocked || !dirty_dns || !dns_ok || policy_invalid.get(),
+                                on_press: Rc::new(move || sv(Section::Dns)),
+                                ..Default::default()
+                            })])
+                        })
+                        .into_element(),
+                    ],
+                ));
+
+                page_col.into_element()
+            })
         }));
 
     let ui_foot = ui;
@@ -1186,23 +1254,38 @@ pub fn settings_page() -> AnyElement {
         move || {
             let u = ui_foot.clone();
             let rst = reset_all.clone();
-            form_footer(vec![
-                hint_text(u.tr("有未保存变更", "Unsaved changes"), false),
-                action_row(vec![action_button(ActionProps {
-                    label: u.tr("放弃全部未保存草稿", "Discard all unsaved drafts"),
+            view()
+                .test_id("settings-draft-bar")
+                .border_t_1()
+                .border_color(Palette::LINE)
+                .bg(Palette::PANEL)
+                .px(move || px(layout.get().inset))
+                .py(px(spacing::SM))
+                .flex_row()
+                .items_center()
+                .gap(px(spacing::SM))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .child(hint_text(u.tr("有未保存的更改", "Unsaved changes"), false)),
+                )
+                .child(action_button(ActionProps {
+                    id: Some("settings-discard".to_owned()),
+                    label: u.tr("放弃更改", "Discard changes"),
                     kind: ActionKind::Secondary,
                     small: true,
                     disabled: u.client.pending() > 0,
                     on_press: rst,
                     ..Default::default()
-                })]),
-            ])
+                }))
         },
     );
 
     view()
         .flex_1()
         .min_h_0()
+        .pb(crate::ui::controls::keyboard_inset)
         .child(body_el)
         .child(footer_el)
         .into_element()
@@ -1210,79 +1293,82 @@ pub fn settings_page() -> AnyElement {
 
 pub fn appearance_page() -> AnyElement {
     let ui = use_app();
-
-    let u_dyn = ui;
+    let layout = use_layout();
+    let two_columns = computed(move || {
+        let l = layout.get();
+        l.sidebar && l.usable >= 520.0 * font_scale().max(1.0)
+    });
     scroll()
+        .test_id("appearance-scroll")
         .flex_1()
         .child(dynamic(move || {
-            let u = u_dyn.clone();
-            let u_lang = u.clone();
-            let u_thm = u.clone();
-
+            let language = ui.tr("语言", "Language");
+            let theme = ui.tr("主题", "Theme");
+            let system = ui.tr("跟随系统", "System");
+            let section = |title: String, name: &'static str, prefix: &str, options| {
+                let u = ui.clone();
+                let client = ui.client.clone();
+                let selected = computed(move || {
+                    let prefs = u.prefs();
+                    if name == "theme" {
+                        prefs.theme
+                    } else {
+                        prefs.language
+                    }
+                });
+                view()
+                    .min_w_0()
+                    .style_when(two_columns, |s| s.flex_1())
+                    .gap(px(spacing::SM))
+                    .child(section_header(title.clone(), None, None))
+                    .child(list_surface(
+                        None,
+                        vec![radio_group(
+                            title,
+                            options,
+                            move || selected.get(),
+                            move |next| {
+                                let c = client.clone();
+                                client.spawn_task(async move {
+                                    let _ = c.run("preferences.set", json!({(name): next})).await;
+                                });
+                            },
+                            true,
+                            Some(prefix),
+                        )],
+                    ))
+            };
             view()
-                .p(px(spacing::LG))
-                .gap(px(spacing::SECTION))
-                .child(
-                    view()
-                        .gap(px(spacing::SM))
-                        .child(section_header(u.tr("语言", "Language"), None, None))
-                        .child(list_surface(
-                            None,
-                            vec![radio_group(
-                                vec![
-                                    ChoiceOption::simple("system", u.tr("跟随系统", "System")),
-                                    ChoiceOption::simple("zh_cn", "简体中文"),
-                                    ChoiceOption::simple("en", "English"),
-                                ],
-                                {
-                                    let uc = u.clone();
-                                    move || uc.prefs().language
-                                },
-                                move |lang| {
-                                    let c = u_lang.client.clone();
-                                    let c_s = u_lang.client.clone();
-                                    c_s.spawn_task(async move {
-                                        let _ = c
-                                            .run("preferences.set", json!({ "language": lang }))
-                                            .await;
-                                    });
-                                },
-                                true,
-                                Some("appearance-lang"),
-                            )],
-                        )),
-                )
-                .child(
-                    view()
-                        .gap(px(spacing::SM))
-                        .child(section_header(u.tr("主题", "Theme"), None, None))
-                        .child(list_surface(
-                            None,
-                            vec![radio_group(
-                                vec![
-                                    ChoiceOption::simple("system", u.tr("跟随系统", "System")),
-                                    ChoiceOption::simple("light", u.tr("浅色", "Light")),
-                                    ChoiceOption::simple("dark", u.tr("深色", "Dark")),
-                                ],
-                                {
-                                    let uc = u.clone();
-                                    move || uc.prefs().theme
-                                },
-                                move |theme| {
-                                    let c = u_thm.client.clone();
-                                    let c_s = u_thm.client.clone();
-                                    c_s.spawn_task(async move {
-                                        let _ = c
-                                            .run("preferences.set", json!({ "theme": theme }))
-                                            .await;
-                                    });
-                                },
-                                true,
-                                Some("appearance-theme"),
-                            )],
-                        )),
-                )
-                .into_element()
+                .w_full()
+                .p(move || px(layout.get().inset))
+                .gap(move || {
+                    px(if two_columns.get() {
+                        layout.get().gap
+                    } else {
+                        spacing::SECTION
+                    })
+                })
+                .style_when(two_columns, |s| s.flex_row().items_start())
+                .child(section(
+                    language,
+                    "language",
+                    "appearance-lang",
+                    vec![
+                        ChoiceOption::simple("system", system.clone()),
+                        ChoiceOption::simple("zh_cn", "简体中文"),
+                        ChoiceOption::simple("en", "English"),
+                    ],
+                ))
+                .child(section(
+                    theme,
+                    "theme",
+                    "appearance-theme",
+                    vec![
+                        ChoiceOption::simple("system", system),
+                        ChoiceOption::simple("light", ui.tr("浅色", "Light")),
+                        ChoiceOption::simple("dark", ui.tr("深色", "Dark")),
+                    ],
+                ))
         }))
         .into_element()
 }

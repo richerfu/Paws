@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use nsh_core::geometry::{Points, Size};
@@ -22,6 +22,7 @@ pub struct MockHostState {
     pub config_revision: u64,
     pub commands: Vec<RecordedCommand>,
     pub failing_queries: BTreeSet<String>,
+    pub failing_commands: BTreeMap<String, String>,
     pub preferences: Value,
     pub config: Value,
     pub status: Value,
@@ -50,6 +51,7 @@ impl Default for MockHostState {
             config_revision: 1,
             commands: Vec::new(),
             failing_queries: BTreeSet::new(),
+            failing_commands: BTreeMap::new(),
             preferences: json!({
                 "language": "zh_cn",
                 "theme": "system",
@@ -335,7 +337,7 @@ impl Default for MockHostState {
                     "singBoxVersion": "1.13.21",
                     "rustVersion": "1.90.0",
                     "uiRuntime": "nsh-platform-harmonyos",
-                    "uiRuntimeVersion": "0.8.0",
+                    "uiRuntimeVersion": "nsh-platform-harmonyos-0.11.0",
                     "privacySummary": ["Paws stores configurations locally only."],
                     "exitIpServices": [
                         { "name": "ipapi.co", "documentationUrl": "https://ipapi.co/" }
@@ -516,6 +518,14 @@ impl MockHost {
                         command: command.clone(),
                         payload: payload.clone(),
                     });
+                    if let Some(err_msg) = guard.failing_commands.get(&command).cloned() {
+                        let reply = json!({
+                            "id": req_id,
+                            "ok": false,
+                            "error": err_msg,
+                        });
+                        (reply, None, None)
+                    } else {
                     let mut changed: Vec<&str> = Vec::new();
                     let mut prefs_out: Option<Value> = None;
 
@@ -771,6 +781,7 @@ impl MockHost {
                         }))
                     };
                     (reply, chg_ev, prefs_out)
+                    }
                 };
 
                 if let Some(prefs) = prefs_push {
@@ -790,8 +801,10 @@ impl MockHost {
         self.state.lock().unwrap().commands.clone()
     }
 
-    pub fn clear_commands(&self) {
-        self.state.lock().unwrap().commands.clear();
+    pub fn set_subscription_usage(&self, upload: u64, download: u64, total: Option<u64>) {
+        self.state.lock().unwrap().profiles["profiles"][0]["subscriptionUserInfo"] = json!({
+            "uploadBytes": upload, "downloadBytes": download, "totalBytes": total
+        });
     }
 
     pub fn set_failing_query(&self, domain: &str, fail: bool) {
@@ -801,6 +814,33 @@ impl MockHost {
         } else {
             guard.failing_queries.remove(domain);
         }
+    }
+
+    pub fn set_failing_command(&self, command: &str, error: Option<&str>) {
+        let mut guard = self.state.lock().unwrap();
+        match error {
+            Some(msg) => {
+                guard
+                    .failing_commands
+                    .insert(command.to_owned(), msg.to_owned());
+            }
+            None => {
+                guard.failing_commands.remove(command);
+            }
+        }
+    }
+
+    pub fn push_domain_changed(&self, domain: &str) {
+        let payload = {
+            let mut guard = self.state.lock().unwrap();
+            guard.revision += 1;
+            json!({
+                "generation": guard.generation,
+                "revision": guard.revision,
+                "changes": [{ "domain": domain, "revision": guard.revision }],
+            })
+        };
+        let _ = self.channel.send("core.changed", payload);
     }
 }
 

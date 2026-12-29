@@ -195,7 +195,6 @@ pub struct ResourceIntent {
 }
 
 pub type LeaveGuardFn = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = bool>>>>;
-pub type SyncGuardFn = Rc<dyn Fn() -> bool>;
 
 #[derive(Clone)]
 pub struct LeaveRegistration {
@@ -216,6 +215,7 @@ impl LeaveRegistration {
 
 #[derive(Clone)]
 pub struct AppContext {
+    pub owner: Owner,
     pub client: CoreClient,
     pub current_route: Memo<Route>,
     pub alive: Rc<Cell<bool>>,
@@ -228,6 +228,7 @@ pub struct AppContext {
     pub import_consumed: Rc<Cell<u64>>,
     pub resource_intent: Signal<Option<ResourceIntent>>,
     pub resource_consumed: Rc<Cell<u64>>,
+    pub log_history: Signal<bool>,
     pub log_recording: Signal<bool>,
     pub log_recording_intent: Signal<u64>,
     pub layout: Memo<WorkspaceLayout>,
@@ -304,16 +305,6 @@ impl AppContext {
     pub fn before_leave_async(&self, owner: Route, guard: LeaveGuardFn) -> LeaveRegistration {
         (self.register_before_leave)(owner, guard)
     }
-
-    pub fn before_leave_sync(&self, owner: Route, guard: SyncGuardFn) -> LeaveRegistration {
-        self.before_leave_async(
-            owner,
-            Rc::new(move || {
-                let ok = guard();
-                Box::pin(async move { ok })
-            }),
-        )
-    }
 }
 
 #[derive(Clone)]
@@ -357,7 +348,7 @@ pub fn use_view_state<T: 'static>(
     {
         return typed;
     }
-    let val = Rc::new(create());
+    let val = Rc::new(ctx.owner.run(create));
     map.insert(key.to_owned(), val.clone());
     val
 }
@@ -398,6 +389,14 @@ impl OverlayGuard {
         Self {
             _counted: counted,
             _overlays: overlays,
+        }
+    }
+
+    pub fn release_now(&self) {
+        if self._counted.replace(false)
+            && let Some(ov) = self._overlays
+        {
+            ov.update(|n| *n = n.saturating_sub(1));
         }
     }
 }
@@ -501,8 +500,20 @@ pub fn use_draft_guard(
 }
 
 pub fn copy_text(ui: &AppContext, text: &str, notice: &str) {
-    let _ = set_clipboard(text.to_owned());
-    ui.client.push_notice(notice);
+    let answer = set_clipboard_text(text.to_owned());
+    let ui_c = ui.clone();
+    let notice = notice.to_owned();
+    ui.client.spawn_task(async move {
+        match answer.await {
+            ClipboardWrite::Written | ClipboardWrite::Requested => {
+                ui_c.client.push_notice(notice);
+            }
+            ClipboardWrite::Failed => {
+                ui_c.client
+                    .push_error(ui_c.tr("无法写入剪贴板", "Unable to write to clipboard"));
+            }
+        }
+    });
 }
 
 pub fn use_domain_interests(inputs: impl Fn() -> Vec<DomainInput> + 'static) {
@@ -543,5 +554,5 @@ pub fn chinese_memo(client: &CoreClient) -> Memo<bool> {
 }
 
 pub fn open_external_url(url: &str) {
-    let _ = open_url(url.to_owned());
+    drop(open_url(url));
 }

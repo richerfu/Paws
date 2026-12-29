@@ -2,11 +2,12 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use super::context::use_app;
+use super::context::{copy_text, use_app};
 use super::controls::{
     ActionKind, ActionProps, DialogProps, action_button, action_row, dialog_modal,
 };
-use super::tokens::{Palette, StatusTone, pointer, spacing, status_colors};
+use super::icons::{IconName, icon};
+use super::tokens::{Palette, StatusTone, pointer, radius_lg, status_colors};
 
 const SUMMARY_SCALARS: usize = 160;
 const DETAIL_SCALARS: usize = 48;
@@ -125,25 +126,59 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
     } else {
         Palette::MUTED
     };
+    let bg_col = if danger {
+        Palette::danger_fill()
+    } else {
+        Palette::INSET
+    };
+    let border_col = if danger {
+        Palette::danger_border()
+    } else {
+        Palette::LINE
+    };
+    let icon_col = if danger {
+        Palette::DANGER
+    } else {
+        Palette::MUTED
+    };
+    let icon_name = if danger {
+        IconName::TriangleAlert
+    } else {
+        IconName::Info
+    };
 
-    let summary_el = text(preview_error(&text_val))
+    let preview_str = preview_error(&text_val);
+    let cols: usize = text_val
+        .chars()
+        .map(|c| if c.is_ascii() { 1 } else { 2 })
+        .sum();
+    let needs_details = preview_str != text_val
+        || text_val.lines().count() > 2
+        || (cols as f32 * detail_scale(font_scale())) > 88.0;
+
+    let summary_el = text(preview_str)
         .test_id(&format!("{base_id}-summary"))
         .number_of_lines(3)
         .w_full()
         .min_w_0()
-        .text_size(px(if pointer() { 13.0 } else { 14.0 }))
-        .line_height(px(20.0))
+        .text_size(px(13.0))
+        .line_height(px(19.0))
         .text_color(fg);
 
-    let full_for_btn = text_val.clone();
-    let trigger_btn = action_button(ActionProps {
-        id: Some(format!("{base_id}-details")),
-        label: ui.tr("查看详情…", "View details…"),
-        kind: ActionKind::Secondary,
-        small: true,
-        on_press: Rc::new(move || detail.set(Some(full_for_btn.clone()))),
-        ..Default::default()
-    });
+    let mut content_col = view().flex_1().min_w_0().gap(px(8.0)).child(summary_el);
+
+    if needs_details {
+        let full_for_btn = text_val.clone();
+        let trigger_btn = action_button(ActionProps {
+            id: Some(format!("{base_id}-details")),
+            label: ui.tr("查看详情…", "View details…"),
+            kind: ActionKind::Secondary,
+            small: true,
+            on_press: Rc::new(move || detail.set(Some(full_for_btn.clone()))),
+            ..Default::default()
+        });
+        content_col = content_col.child(action_row(vec![trigger_btn]));
+    }
 
     let id_for_dlg = base_id.clone();
     let modal_el = when(
@@ -155,16 +190,14 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
             let count = rows_now.len();
             let rows_rc = Rc::new(rows_now);
             let id_list = id_m.clone();
-            let vp_h = (window().height.0 * 0.4)
-                .min(DETAIL_VIEWPORT_HEIGHT)
-                .max(20.0);
+            let vp_h = (window().height.0 * 0.4).clamp(20.0, DETAIL_VIEWPORT_HEIGHT);
 
             let list_el = view()
                 .test_id(&format!("{id_m}-list"))
                 .h(px(vp_h))
                 .w_full()
                 .child(
-                    virtual_list(count, move |pos| {
+                    list(count, move |pos| {
                         let row = &rows_rc[pos.index()];
                         text(row.text.clone())
                             .test_id(&format!("{id_list}-chunk-{}", row.key))
@@ -184,6 +217,12 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
             let id_close = format!("{id_m}-close");
             let id_copy = format!("{id_m}-copy");
             let detail_sig = detail;
+            let ui_copy = ui_m.clone();
+            let copy_notice = if danger {
+                ui_m.tr("已复制完整错误", "Full error copied")
+            } else {
+                ui_m.tr("已复制完整信息", "Full information copied")
+            };
             let footer_el = action_row(vec![
                 action_button(ActionProps {
                     id: Some(id_close),
@@ -202,7 +241,7 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
                     kind: ActionKind::Secondary,
                     on_press: Rc::new(move || {
                         let full = detail_sig.get().unwrap_or_default();
-                        let _ = set_clipboard(full);
+                        copy_text(&ui_copy, &full, &copy_notice);
                     }),
                     ..Default::default()
                 }),
@@ -226,9 +265,22 @@ pub fn page_error(id: Option<&str>, text_val: String, danger: bool) -> AnyElemen
         .test_id(&base_id)
         .w_full()
         .min_w_0()
-        .gap(px(spacing::SM))
-        .child(summary_el)
-        .child(action_row(vec![trigger_btn]))
+        .p(px(12.0))
+        .rounded(px(radius_lg()))
+        .border_curve(BorderCurve::Continuous)
+        .border_1()
+        .border_color(border_col)
+        .bg(bg_col)
+        .flex_row()
+        .items_start()
+        .gap(px(10.0))
+        .child(
+            view()
+                .pt(px(2.0))
+                .flex_shrink_0()
+                .child(icon(icon_name, 15.5, icon_col)),
+        )
+        .child(content_col)
         .child(modal_el)
         .into_element()
 }

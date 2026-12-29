@@ -10,7 +10,7 @@ path = "lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-backend = { package = "nsh-platform-harmonyos", version = "0.8.0", default-features = false, features = ["editor"] }
+backend = { package = "nsh-platform-harmonyos", git = "https://github.com/huacnlee/nsh-platform-harmonyos.git", rev = "2990a71d01c0099fdd52ffb559c2dec0d861d55f", default-features = false, features = ["clipboard", "editor", "plot"] }
 paws-nsh = { path = "../../ui/rust" }
 
 [build-dependencies]

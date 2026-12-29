@@ -1,6 +1,8 @@
+use crate::ui::surface::focus_ring;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use nsh_core::element::Reactive;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -11,9 +13,9 @@ use crate::ui::context::{
     AppContext, Page, copy_text, current_route_owner, use_app, use_layout, use_lifetime,
 };
 use crate::ui::controls::{
-    ActionKind, ActionProps, DialogProps, IconBtnProps, ObjectCommand, TabOption, action_button,
-    bottom_sheet, dialog_modal, icon_button, object_menu, search_field, segmented_tabs,
-    sheet_action_item,
+    ActionKind, ActionProps, DialogProps, IconBtnProps, ObjectCommand, SegmentWidth, TabOption,
+    action_button, bottom_sheet, dialog_modal, icon_button, item_menu_state, object_menu,
+    search_field, segmented_tabs, sheet_action_item,
 };
 use crate::ui::icons::IconName;
 use crate::ui::page_error::page_error;
@@ -22,7 +24,8 @@ use crate::ui::surface::{
     list_surface, separator, well,
 };
 use crate::ui::tokens::{
-    Palette, StatusTone, font_note, font_sm, radius, radius_card, spacing, status_colors,
+    Palette, StatusTone, font_note, font_sm, font_xs, radius, radius_card, radius_sm, spacing,
+    status_colors,
 };
 
 #[derive(Clone, PartialEq)]
@@ -216,7 +219,7 @@ fn log_detail_content(
     let mod_name = extract_log_module(&entry.message, ui);
 
     let mut children = Vec::new();
-    if let Some(ref cbtn) = on_close_btn {
+    if use_layout().get().master_detail {
         children.push(
             view()
                 .flex_row()
@@ -245,14 +248,16 @@ fn log_detail_content(
                             false,
                         )),
                 )
-                .child(icon_button(IconBtnProps {
-                    id: Some("logs-detail-close".to_owned()),
-                    icon: IconName::X,
-                    label: ui.tr("关闭详情", "Close details"),
-                    large: false,
-                    loading: false,
-                    disabled: false,
-                    on_press: cbtn.clone(),
+                .children(on_close_btn.as_ref().map(|cbtn| {
+                    icon_button(IconBtnProps {
+                        id: Some("logs-detail-close".to_owned()),
+                        icon: IconName::X,
+                        label: ui.tr("关闭详情", "Close details"),
+                        large: false,
+                        loading: false,
+                        disabled: false,
+                        on_press: cbtn.clone(),
+                    })
                 }))
                 .into_element(),
         );
@@ -347,7 +352,7 @@ pub fn logs_page() -> AnyElement {
 
     let query = signal(String::new());
     let level = signal("all".to_owned());
-    let history = signal(false);
+    let history = ui.log_history;
     let selected: Signal<Option<LogEntry>> = signal(None);
     let paused_scroll = signal(false);
     let at_end = signal(true);
@@ -439,23 +444,32 @@ pub fn logs_page() -> AnyElement {
 
     let ui_rows = ui.clone();
     let rows_memo = computed(move || {
-        let raw = ui_rows.client.state().map(|s| s.logs).unwrap_or_default();
         let q = query.get();
         let lvl = level.get();
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        raw.into_iter()
-            .filter_map(|row| {
-                let ident = format!("{}:{}:{}", row.timestamp, row.level, row.message);
-                let c = counts.entry(ident.clone()).or_insert(0);
-                let key = format!("{ident}:{c}");
-                *c += 1;
-                if matches_log(&row, &q, &lvl) {
-                    Some(KeyedLog { entry: row, key })
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
+        ui_rows.client.with_logs(|domain| {
+            let Some(domain) = domain else {
+                return Vec::new();
+            };
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            domain
+                .logs
+                .iter()
+                .filter_map(|row| {
+                    let ident = format!("{}:{}:{}", row.timestamp, row.level, row.message);
+                    let c = counts.entry(ident.clone()).or_insert(0);
+                    let key = format!("{ident}:{c}");
+                    *c += 1;
+                    if matches_log(row, &q, &lvl) {
+                        Some(KeyedLog {
+                            entry: row.clone(),
+                            key,
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
     });
 
     effect(move || {
@@ -546,168 +560,247 @@ pub fn logs_page() -> AnyElement {
         })
     };
 
-    let build_top: Rc<dyn Fn() -> AnyElement> = {
+    let archive_count_memo =
+        computed(move || recording.with(|r| r.archives.as_ref().map_or(0, Vec::len)));
+    let rec_enabled_memo = computed(move || recording.with(|r| r.enabled));
+    let rec_error_memo = computed({
+        let c = ui.client.clone();
+        move || {
+            c.with_logs(|d| d.and_then(|x| x.recording_error.clone()))
+                .or_else(|| recording.with(|r| r.last_error.clone()))
+                .unwrap_or_default()
+        }
+    });
+    let top_structure = computed({
+        let u = ui.clone();
+        move || {
+            let inline_toolbar =
+                is_desktop() && layout.get().usable >= 720.0 * font_scale().max(1.0);
+            (inline_toolbar, u.chinese.get(), dark())
+        }
+    });
+
+    // Keep logs-search & level filter mounted across keystrokes and streaming log entries.
+    let top_bar = {
         let ui_top = ui.clone();
         let load_rec_tab = load_recording;
         let clear_btn = clear_filters;
-        Rc::new(move || {
-            let u = ui_top.clone();
-            let l = layout.get();
-            let inline_toolbar = is_desktop() && l.usable >= 720.0;
-            let rec = recording.get();
-            let archive_len = rec.archives.as_ref().map(|a| a.len()).unwrap_or(0);
-            let lr_tab = load_rec_tab.clone();
-
-            let tabs_ctrl = segmented_tabs(
-                vec![
-                    TabOption::simple("current", u.tr("当前日志", "Current logs")),
-                    TabOption::with_count("history", u.tr("历史归档", "Archives"), archive_len),
-                ],
-                move || {
-                    if history.get() {
-                        "history".to_owned()
-                    } else {
-                        "current".to_owned()
-                    }
-                },
-                move |val| {
-                    let is_hist = val == "history";
-                    history.set(is_hist);
-                    if is_hist {
-                        lr_tab();
-                    }
-                },
-                Some("logs-tab"),
-                false,
-                Some(inline_toolbar),
-                false,
-                false,
-            );
-
-            let search_box = search_field(
-                Some("logs-search"),
-                Some(u.t("搜索日志", "Search logs")),
-                query,
-                u.tr("搜索消息、级别或关键词", "Search message, level or keyword"),
-                false,
-                None,
-            );
-
-            let lvl_tabs = segmented_tabs(
-                vec![
-                    TabOption::simple("all", u.tr("全部", "All")),
-                    TabOption::simple("info", u.tr("信息", "Info")),
-                    TabOption::simple("warn", u.tr("警告", "Warn")),
-                    TabOption::simple("error", u.tr("错误", "Error")),
-                    TabOption::simple("debug", u.tr("调试", "Debug")),
-                ],
-                move || level.get(),
-                move |v| level.set(v),
-                Some("logs-level"),
-                false,
-                Some(inline_toolbar),
-                false,
-                true,
-            );
-
-            let rec_error = u
-                .client
-                .logs()
-                .and_then(|d| d.recording_error)
-                .or_else(|| rec.last_error.clone())
-                .unwrap_or_default();
-
-            let filt_now = is_filtered.get();
-            let entry_len = rows_memo.with(|r| r.len());
-            let hist_now = history.get();
-
-            let mut note_row =
-                view()
-                    .min_h(px(22.0))
-                    .flex_row()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(px(6.0))
-                    .px(px(2.0))
-                    .child(view().w(px(8.0)).h(px(8.0)).rounded(px(radius::FULL)).bg(
-                        if rec.enabled {
-                            Palette::SUCCESS
-                        } else {
-                            Palette::FAINT
+        dynamic(move || {
+            let (inline_toolbar, _zh, _is_dark) = top_structure.get();
+            untracked(|| {
+                let u = ui_top.clone();
+                let u_tabs = u.clone();
+                let lr_tab_outer = load_rec_tab.clone();
+                let tabs_ctrl = dynamic(move || {
+                    let archive_len = archive_count_memo.get();
+                    let lr_tab = lr_tab_outer.clone();
+                    segmented_tabs(
+                        vec![
+                            TabOption::simple("current", u_tabs.tr("当前日志", "Current logs")),
+                            TabOption::with_count(
+                                "history",
+                                u_tabs.tr("历史归档", "Archives"),
+                                archive_len,
+                            ),
+                        ],
+                        move || {
+                            if history.get() {
+                                "history".to_owned()
+                            } else {
+                                "current".to_owned()
+                            }
                         },
-                    ))
-                    .child(
-                        text(if rec.enabled {
-                            u.tr("正在记录并按天保存", "Recording daily")
-                        } else {
-                            u.tr("日志记录已关闭", "Log recording off")
-                        })
-                        .text_size(px(font_note()))
-                        .line_height(px(18.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(Palette::MUTED),
+                        move |val| {
+                            let is_hist = val == "history";
+                            if history.get_untracked() == is_hist {
+                                return;
+                            }
+                            batch(|| {
+                                selected.set(None);
+                                history.set(is_hist);
+                            });
+                            if is_hist {
+                                lr_tab();
+                            }
+                        },
+                        Some("logs-tab"),
+                        false,
+                        SegmentWidth::inline_if(inline_toolbar),
+                        false,
                     )
-                    .child(
-                        text("·")
+                });
+
+                let u_s = u.clone();
+                let search_and_levels = move || {
+                    let search_box = search_field(
+                        Some("logs-search"),
+                        Some(u_s.t("搜索日志", "Search logs")),
+                        query,
+                        u_s.tr("搜索消息、级别或关键词", "Search message, level or keyword"),
+                        false,
+                        None,
+                    );
+                    let lvl_tabs = segmented_tabs(
+                        vec![
+                            TabOption::simple("all", u_s.tr("全部", "All")),
+                            TabOption::simple("info", u_s.tr("信息", "Info")),
+                            TabOption::simple("warn", u_s.tr("警告", "Warn")),
+                            TabOption::simple("error", u_s.tr("错误", "Error")),
+                            TabOption::simple("debug", u_s.tr("调试", "Debug")),
+                        ],
+                        move || level.get(),
+                        move |v| level.set(v),
+                        Some("logs-level"),
+                        false,
+                        SegmentWidth::inline_if(inline_toolbar),
+                        true,
+                    );
+                    (search_box, lvl_tabs)
+                };
+
+                let rec_on_lbl = u.tr("正在记录并按天保存", "Recording daily");
+                let rec_off_lbl = u.tr("日志记录已关闭", "Log recording off");
+                let files_suffix = u.tr("个日志文件", "log files");
+                let entries_suffix = u.tr("条", "entries");
+                let clear_lbl = u.tr("清除筛选", "Clear filters");
+                let clear_cb = clear_btn.clone();
+
+                let note_row =
+                    view()
+                        .min_h(px(22.0))
+                        .flex_row()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .px(px(2.0))
+                        .child(view().w(px(8.0)).h(px(8.0)).rounded(px(radius::FULL)).bg(
+                            move || {
+                                if rec_enabled_memo.get() {
+                                    Palette::SUCCESS
+                                } else {
+                                    Palette::FAINT
+                                }
+                            },
+                        ))
+                        .child(
+                            text(move || {
+                                if rec_enabled_memo.get() {
+                                    rec_on_lbl.clone()
+                                } else {
+                                    rec_off_lbl.clone()
+                                }
+                            })
                             .text_size(px(font_note()))
                             .line_height(px(18.0))
-                            .text_color(Palette::FAINT),
-                    )
-                    .child(
-                        text(format!("{archive_len} {}", u.tr("个日志文件", "log files")))
-                            .text_size(px(font_note()))
-                            .line_height(px(18.0))
-                            .tabular_nums()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(Palette::MUTED),
-                    )
-                    .child(view().flex_1());
+                        )
+                        .child(
+                            text("·")
+                                .text_size(px(font_note()))
+                                .line_height(px(18.0))
+                                .text_color(Palette::MUTED),
+                        )
+                        .child(
+                            text(move || format!("{} {files_suffix}", archive_count_memo.get()))
+                                .text_size(px(font_note()))
+                                .line_height(px(18.0))
+                                .tabular_nums()
+                                .text_color(Palette::MUTED),
+                        )
+                        .child(view().flex_1())
+                        .child(when(
+                            move || !history.get(),
+                            move || {
+                                let es = entries_suffix.clone();
+                                let cl = clear_lbl.clone();
+                                let ccb = clear_cb.clone();
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        text(move || {
+                                            format!("{} {es}", rows_memo.with(|r| r.len()))
+                                        })
+                                        .text_size(px(font_note()))
+                                        .line_height(px(18.0))
+                                        .tabular_nums()
+                                        .text_color(Palette::MUTED),
+                                    )
+                                    .child(when(
+                                        move || is_filtered.get(),
+                                        move || {
+                                            action_button(ActionProps {
+                                                id: Some("logs-clear-filters".to_owned()),
+                                                label: cl.clone(),
+                                                kind: ActionKind::Ghost,
+                                                small: true,
+                                                on_press: ccb.clone(),
+                                                ..Default::default()
+                                            })
+                                        },
+                                    ))
+                            },
+                        ));
 
-            if !hist_now {
-                note_row = note_row.child(
-                    text(format!("{entry_len} {}", u.tr("条", "entries")))
-                        .text_size(px(font_note()))
-                        .line_height(px(18.0))
-                        .tabular_nums()
-                        .text_color(Palette::MUTED),
-                );
-                if filt_now {
-                    note_row = note_row.child(action_button(ActionProps {
-                        id: Some("logs-clear-filters".to_owned()),
-                        label: u.tr("清除筛选", "Clear filters"),
-                        kind: ActionKind::Ghost,
-                        small: true,
-                        on_press: clear_btn.clone(),
-                        ..Default::default()
-                    }));
+                let mut wrap = view().gap(px(spacing::SM));
+                if inline_toolbar {
+                    let row = view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(tabs_ctrl)
+                        .child(when(
+                            move || !history.get(),
+                            move || {
+                                let (search_box, lvl_tabs) = search_and_levels();
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(view().flex_1().min_w(px(200.0)).child(search_box))
+                                    .child(lvl_tabs)
+                            },
+                        ));
+                    wrap = wrap.child(row).child(note_row);
+                } else {
+                    wrap = wrap
+                        .child(tabs_ctrl)
+                        .child(when(
+                            move || !history.get(),
+                            move || {
+                                let (search_box, lvl_tabs) = search_and_levels();
+                                view()
+                                    .gap(px(spacing::SM))
+                                    .child(search_box)
+                                    .child(lvl_tabs)
+                            },
+                        ))
+                        .child(note_row);
                 }
-            }
-
-            let mut wrap = view().gap(px(spacing::SM));
-            if inline_toolbar {
-                let mut row = view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(tabs_ctrl);
-                if !hist_now {
-                    row = row
-                        .child(view().flex_1().min_w(px(200.0)).child(search_box))
-                        .child(lvl_tabs);
-                }
-                wrap = wrap.child(row).child(note_row);
-            } else {
-                wrap = wrap.child(tabs_ctrl);
-                if !hist_now {
-                    wrap = wrap.child(search_box).child(lvl_tabs);
-                }
-                wrap = wrap.child(note_row);
-            }
-            if !rec_error.is_empty() {
-                wrap = wrap.child(page_error(None, rec_error, true));
-            }
-            wrap.into_element()
+                wrap = wrap.child(when(
+                    move || !rec_error_memo.with(String::is_empty),
+                    move || {
+                        dynamic(move || page_error(None, rec_error_memo.get(), true)).into_element()
+                    },
+                ));
+                wrap.into_element()
+            })
         })
     };
+
+    let active_log_memo = computed(move || {
+        if let Some(sel) = selected.get() {
+            Some(sel)
+        } else if !is_desktop() && layout.get().master_detail {
+            rows_memo.with(|r| r.last().map(|x| x.entry.clone()))
+        } else {
+            None
+        }
+    });
 
     let build_stream: Rc<dyn Fn() -> AnyElement> = {
         let ui_stream = ui.clone();
@@ -718,31 +811,40 @@ pub fn logs_page() -> AnyElement {
             let probe_outer = probe_row.clone();
             let to_end_btn = te.clone();
 
-            let mut vl = virtual_list(
+            let mut vl = list(
                 move || rows_memo.with(|r| r.len()),
                 move |pos| {
                     let uc = ui_cell_outer.clone();
                     let pr = probe_outer.clone();
+                    // Row-level memos skip rebuilding unchanged visible log entries.
+                    let item_memo =
+                        computed(move || rows_memo.with(|r| r.get(pos.index()).cloned()));
+                    let menu_open = item_menu_state(move || {
+                        item_memo.with(|r| r.as_ref().map(|x| x.key.clone()))
+                    });
+                    let divider_memo =
+                        computed(move || pos.index() + 1 < rows_memo.with(|r| r.len()));
+                    let sel_memo = computed(move || {
+                        let Some(item) = item_memo.get() else {
+                            return false;
+                        };
+                        let split_pad = !is_desktop() && layout.get().master_detail;
+                        (selected.with(Option::is_some) || split_pad)
+                            && active_log_memo.with(|a| {
+                                a.as_ref().is_some_and(|x| {
+                                    x.timestamp == item.entry.timestamp
+                                        && x.message == item.entry.message
+                                })
+                            })
+                    });
                     dynamic(move || {
-                        let item_opt = rows_memo.with(|r| r.get(pos.index()).cloned());
-                        let Some(item) = item_opt else {
+                        let Some(item) = item_memo.get() else {
                             return view().into_element();
                         };
+                        let divider = divider_memo.get();
+                        let is_sel = sel_memo.get();
                         let row = item.entry;
                         let u = uc.clone();
-                        let l = layout.get();
-                        let split_pad = !is_desktop() && l.master_detail;
-                        let active_log = selected.get().or_else(|| {
-                            if split_pad {
-                                rows_memo.with(|r| r.last().map(|x| x.entry.clone()))
-                            } else {
-                                None
-                            }
-                        });
-                        let is_sel = (selected.get().is_some() || split_pad)
-                            && active_log.as_ref().is_some_and(|a| {
-                                a.timestamp == row.timestamp && a.message == row.message
-                            });
 
                         let tone = level_tone(&row.level);
                         let badge_bg = status_colors(tone).background;
@@ -762,7 +864,7 @@ pub fn logs_page() -> AnyElement {
                                 label: u.tr("复制日志", "Copy log"),
                                 icon: Some(IconName::Copy),
                                 danger: false,
-                                disabled: false,
+                                disabled: Reactive::Static(false),
                                 run: Rc::new(move || copy_text(&ui_cp, &msg_cp, &note_cp)),
                             },
                             ObjectCommand {
@@ -770,13 +872,12 @@ pub fn logs_page() -> AnyElement {
                                 label: u.tr("探测目标", "Probe target"),
                                 icon: Some(IconName::Activity),
                                 danger: false,
-                                disabled: false,
+                                disabled: Reactive::Static(false),
                                 run: Rc::new(move || pr_cmd(row_pr.clone())),
                             },
                         ];
 
                         let row_sel = row.clone();
-                        let divider = pos.index() + 1 < rows_memo.with(|r| r.len());
                         let msg_color = if matches!(tone, StatusTone::Danger) {
                             Palette::DANGER
                         } else if matches!(tone, StatusTone::Warning) {
@@ -785,10 +886,10 @@ pub fn logs_page() -> AnyElement {
                             Palette::TEXT
                         };
 
-                        let btn_row = view()
-                            .role(AccessibilityRole::Button)
+                        let btn_row = nsh_base::button()
+                            .focus_visible(focus_ring)
                             .test_id(&format!("log-{}", row.timestamp))
-                            .label(meta_str)
+                            .accessibility_label(meta_str)
                             .flex_1()
                             .min_w_0()
                             .px(px(14.0))
@@ -813,7 +914,7 @@ pub fn logs_page() -> AnyElement {
                             })
                             .child(
                                 text(time_short)
-                                    .text_size(px(12.0))
+                                    .text_size(px(font_xs()))
                                     .line_height(px(18.0))
                                     .font_family("monospace")
                                     .tabular_nums()
@@ -823,11 +924,11 @@ pub fn logs_page() -> AnyElement {
                                 view()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(radius_sm()))
                                     .bg(badge_bg)
                                     .child(
                                         text(lvl_short)
-                                            .text_size(px(11.0))
+                                            .text_size(px(font_xs()))
                                             .line_height(px(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(badge_fg),
@@ -860,6 +961,7 @@ pub fn logs_page() -> AnyElement {
                                 u.tr("日志操作", "Log actions"),
                                 cmds,
                                 true,
+                                menu_open,
                             ));
                         if divider {
                             container = container.border_b_1().border_color(Palette::LINE);
@@ -936,20 +1038,25 @@ pub fn logs_page() -> AnyElement {
                 move || paused_scroll.get() && unseen_count.get() > 0,
                 move || {
                     let u = ui_pill.clone();
-                    let count = unseen_count.get();
+                    let suffix = u.tr("条新日志 ↓", "new ↓");
                     let te_fn = to_end_btn.clone();
-                    let pill = view()
-                        .role(AccessibilityRole::Button)
+                    let pill = nsh_base::button()
+                        .focus_visible(focus_ring)
                         .test_id("logs-jump-bottom")
-                        .label(u.tr("跳到底部查看新日志", "Scroll to latest logs"))
+                        .accessibility_label(u.tr("跳到底部查看新日志", "Scroll to latest logs"))
                         .px(px(14.0))
                         .py(px(8.0))
                         .rounded(px(radius::FULL))
                         .bg(Palette::BRAND_FILL)
+                        .min_h(px(crate::ui::tokens::control_height()))
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(Palette::BRAND_HOVER))
+                        .active(|s| s.bg(Palette::BRAND_PRESSED))
                         .on_press(move || te_fn())
                         .child(
-                            text(format!("{count} {}", u.tr("条新日志 ↓", "new ↓")))
-                                .text_size(px(12.0))
+                            text(move || format!("{} {suffix}", unseen_count.get()))
+                                .text_size(px(font_xs()))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Palette::PRIMARY_TEXT),
                         );
@@ -1067,73 +1174,86 @@ pub fn logs_page() -> AnyElement {
         })
     };
 
-    let build_workspace: Rc<dyn Fn() -> AnyElement> = {
+    // Mount virtual logs-list persistently while on Current Logs; only swap on history toggle.
+    let left_area = {
+        let bs = build_stream;
+        let ba = build_archives;
+        dynamic(move || {
+            let show_hist = history.get();
+            untracked(|| {
+                if show_hist {
+                    let ba_dyn = ba.clone();
+                    dynamic(move || ba_dyn()).into_element()
+                } else {
+                    bs()
+                }
+            })
+        })
+    };
+
+    let inspector_el = {
         let ui_ws = ui.clone();
         let close_ws = close_selected.clone();
         let probe_ws = probe_in_diagnostics.clone();
-        let bs = build_stream;
-        let ba = build_archives;
-        Rc::new(move || {
-            let u = ui_ws.clone();
+        dynamic(move || {
             let l = layout.get();
             let desktop = is_desktop();
             let split_pad = !desktop && l.master_detail;
-            let show_desktop_inspector = desktop && l.master_detail && selected.get().is_some();
-
-            let left_area = if history.get() { ba() } else { bs() };
-
-            let mut row_wrap = view().flex_1().min_h_0().flex_row().child(left_area);
-            if show_desktop_inspector || split_pad {
-                let active_entry = selected.get().or_else(|| {
-                    if split_pad {
-                        rows_memo.with(|r| r.last().map(|x| x.entry.clone()))
-                    } else {
-                        None
-                    }
-                });
-                let mut inspector = view()
-                    .test_id("logs-detail-panel")
-                    .w(px(if desktop { 360.0 } else { 320.0 }))
-                    .min_h_0()
-                    .ml(px(l.gap))
-                    .rounded(px(radius_card()))
-                    .border_curve(BorderCurve::Continuous)
-                    .border_1()
-                    .border_color(Palette::BORDER)
-                    .bg(Palette::PANEL)
-                    .overflow_hidden();
-
-                if let Some(entry) = active_entry {
-                    inspector = inspector.child(scroll().flex_1().p(px(spacing::LG)).child(
-                        log_detail_content(
-                            &u,
-                            &entry,
-                            if desktop {
-                                Some(close_ws.clone())
-                            } else {
-                                None
-                            },
-                            probe_ws.clone(),
-                        ),
-                    ));
-                } else {
-                    inspector = inspector
-                        .items_center()
-                        .justify_center()
-                        .p(px(spacing::LG))
-                        .child(empty_state(
-                            IconName::ScrollText,
-                            u.tr("选择一条日志查看详情", "Select a log entry to inspect"),
-                            None,
-                            None,
-                        ));
-                }
-                inspector = apply_finish(inspector, FinishKind::Card);
-                row_wrap = row_wrap.child(inspector);
+            let show_desktop_inspector =
+                desktop && l.master_detail && selected.with(Option::is_some);
+            if history.get() || !(show_desktop_inspector || split_pad) {
+                return view().into_element();
             }
-            row_wrap.into_element()
+            let u = ui_ws.clone();
+            let active_entry = active_log_memo.get();
+            let mut inspector = view()
+                .test_id("logs-detail-panel")
+                .w(px(l.inspector_width(if desktop { 360.0 } else { 320.0 })))
+                .min_h_0()
+                .ml(px(l.gap))
+                .rounded(px(radius_card()))
+                .border_curve(BorderCurve::Continuous)
+                .border_1()
+                .border_color(Palette::BORDER)
+                .bg(Palette::PANEL)
+                .overflow_hidden();
+
+            if let Some(entry) = active_entry {
+                inspector = inspector.child(scroll().flex_1().p(px(spacing::LG)).child(
+                    log_detail_content(
+                        &u,
+                        &entry,
+                        if desktop {
+                            Some(close_ws.clone())
+                        } else {
+                            None
+                        },
+                        probe_ws.clone(),
+                    ),
+                ));
+            } else {
+                inspector = inspector
+                    .items_center()
+                    .justify_center()
+                    .p(px(spacing::LG))
+                    .child(empty_state(
+                        IconName::ScrollText,
+                        u.tr("选择一条日志查看详情", "Select a log entry to inspect"),
+                        None,
+                        None,
+                    ));
+            }
+            inspector = apply_finish(inspector, FinishKind::Card);
+            inspector.into_element()
         })
     };
+
+    let workspace = view()
+        .flex_1()
+        .min_h_0()
+        .flex_row()
+        .child(view().flex_1().min_w_0().min_h_0().child(left_area))
+        .child(inspector_el);
 
     let ui_modal = ui;
     let close_modal = close_selected;
@@ -1171,23 +1291,13 @@ pub fn logs_page() -> AnyElement {
         }
     });
 
-    let content = dynamic(move || {
-        let l = layout.get();
-        view()
-            .flex_1()
-            .min_h_0()
-            .p(px(l.inset))
-            .gap(px(spacing::SM))
-            .child(dynamic({
-                let bt = build_top.clone();
-                move || bt()
-            }))
-            .child(dynamic({
-                let bw = build_workspace.clone();
-                move || bw()
-            }))
-            .into_element()
-    });
+    let content = view()
+        .flex_1()
+        .min_h_0()
+        .p(move || px(layout.get().inset))
+        .gap(px(spacing::SM))
+        .child(top_bar)
+        .child(workspace);
 
     view()
         .flex_1()

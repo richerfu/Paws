@@ -73,6 +73,7 @@ pub struct ConverterDraftState {
     pub dirty: Signal<bool>,
     pub loading: Signal<bool>,
     pub initialized: Signal<bool>,
+    pub load_error: Signal<String>,
     edits: Signal<DraftEdits>,
     client: CoreClient,
 }
@@ -84,6 +85,7 @@ impl ConverterDraftState {
             dirty: signal(false),
             loading: signal(false),
             initialized: signal(false),
+            load_error: signal(String::new()),
             edits: signal(DraftEdits::new()),
             client,
         }
@@ -108,23 +110,34 @@ impl ConverterDraftState {
             return;
         }
         let ticket = self.edits.get_untracked().ticket();
-        self.loading.set(true);
-        let value: Option<ConverterDraft> = self
-            .client
-            .run_typed("converter.loadDraft", json!({}), None)
-            .await;
+        batch(|| {
+            self.loading.set(true);
+            self.load_error.set(String::new());
+        });
+        let res = self.client.send("converter.loadDraft", json!({})).await;
         if !owner.is_live() {
             return;
         }
         let unchanged = self.edits.get_untracked().unchanged_since(ticket);
         batch(|| {
             self.loading.set(false);
-            if let Some(d) = value
-                && unchanged
-            {
-                self.draft.set(Some(d));
-                self.initialized.set(true);
-                self.dirty.set(false);
+            match res {
+                Ok(val) => match serde_json::from_value::<ConverterDraft>(val) {
+                    Ok(d) if unchanged => {
+                        self.draft.set(Some(d));
+                        self.initialized.set(true);
+                        self.dirty.set(false);
+                        self.load_error.set(String::new());
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.load_error
+                            .set(format!("Invalid response payload: {e}"));
+                    }
+                },
+                Err(err) => {
+                    self.load_error.set(err);
+                }
             }
         });
     }

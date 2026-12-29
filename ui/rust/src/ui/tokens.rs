@@ -14,6 +14,8 @@ impl Palette {
     pub const ACCENT: AdaptiveColor = AdaptiveColor::rgb(0x4a840a, 0xc8f26d);
     pub const PRIMARY_TEXT: AdaptiveColor = AdaptiveColor::rgb(0x13160c, 0x13160c);
     pub const BRAND_FILL: AdaptiveColor = AdaptiveColor::rgb(0xc6ef6a, 0xc4ec6a);
+    pub const BRAND_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xcef27a, 0xccf079);
+    pub const BRAND_PRESSED: AdaptiveColor = AdaptiveColor::rgb(0xb6e058, 0xb5de5a);
     pub const BRAND_BORDER: AdaptiveColor = AdaptiveColor::rgb(0x9cc43a, 0x6b8f22);
     pub const STOP_FILL: AdaptiveColor = AdaptiveColor::rgb(0xd43a4a, 0xe04352);
     pub const STOP_HOVER: AdaptiveColor = AdaptiveColor::rgb(0xdb4353, 0xe6505e);
@@ -43,6 +45,8 @@ impl Palette {
     pub const INSET: AdaptiveColor = AdaptiveColor::rgb(0xf1f2f5, 0x1a1d23);
     pub const LINE: AdaptiveColor = AdaptiveColor::rgb(0xe4e4e7, 0x2d3036);
     pub const POPOVER: AdaptiveColor = AdaptiveColor::rgb(0xf8f8fb, 0x1f2228);
+    pub const TOAST: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x252830);
+    pub const SELECTED_CONTROL: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x4b4f57);
     pub const CHART_DOWNLOAD: AdaptiveColor = Self::ACCENT;
     pub const CHART_UPLOAD: AdaptiveColor = Self::INFO;
 
@@ -70,8 +74,32 @@ impl Palette {
         AdaptiveColor::new(rgba(0x138a5a1a), rgba(0x45d49a29))
     }
 
+    pub fn violet_fill() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x6e56c41a), rgba(0xb9a2ff29))
+    }
+
     pub fn scrim() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000073), rgba(0x00000099))
+    }
+
+    pub fn toast_border() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x10131914), rgba(0xffffff1c))
+    }
+
+    pub fn danger_border() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xd43a4a33), rgba(0xff61703d))
+    }
+
+    pub fn ring_halo() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x4a840a2e), rgba(0xc8f26d33))
+    }
+}
+
+pub fn color_with_alpha(c: AdaptiveColor, alpha: f32) -> AdaptiveColor {
+    let a = alpha.clamp(0.0, 1.0);
+    AdaptiveColor {
+        light: Hsla { a, ..c.light },
+        dark: Hsla { a, ..c.dark },
     }
 }
 
@@ -135,6 +163,22 @@ pub fn status_colors(tone: StatusTone) -> StatusColors {
         text: tone.text_color(),
         background: tone.background(),
         border: Palette::BORDER,
+    }
+}
+
+pub mod motion {
+    use nsh_core::prelude::{KeyframeAnimation, Keyframes};
+
+    pub const SPINNER: KeyframeAnimation = KeyframeAnimation::new(Keyframes::Spin)
+        .duration(800.0)
+        .frame_rate(30.0);
+
+    pub fn feedback() -> f32 {
+        if nsh_core::prelude::reduce_motion() {
+            0.0
+        } else {
+            120.0
+        }
     }
 }
 
@@ -215,7 +259,7 @@ pub fn control_select() -> f32 {
 }
 
 pub fn control_segment() -> f32 {
-    if pointer() { 30.0 } else { 36.0 }
+    if pointer() { 30.0 } else { 40.0 }
 }
 
 pub fn control_segment_small() -> f32 {
@@ -251,7 +295,7 @@ pub fn hit_slop(size: f32) -> f32 {
     if pointer() {
         0.0
     } else {
-        ((44.0 - size) / 2.0).max(0.0)
+        ((48.0 - size) / 2.0).max(0.0)
     }
 }
 
@@ -288,7 +332,7 @@ pub fn font_xxl() -> f32 {
 }
 
 pub fn use_wide_popover() -> bool {
-    !pointer() && window().width.0 >= 768.0
+    idiom() == nsh_core::platform::Idiom::Pad && window().width.0 >= 768.0
 }
 
 /// Paws theme tokens registered into `Root::new` so `nsh_base` components

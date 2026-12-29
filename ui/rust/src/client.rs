@@ -8,12 +8,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::command_data::command_domains;
-use crate::domain_store::{CommittedStateError, DomainPhase, DomainStore};
+use crate::domain_store::{CommittedStateError, DomainStore};
 use crate::model::{
     AboutDomain, ConfigDomain, ConnectionsDomain, CoreResult, DnsDomain, DomainInterest,
     DomainName, GeodataDomain, HomeSummary, LaunchParams, LogsDomain, Preferences, Profile,
     ProfilesDomain, ProvidersDomain, ProxiesDomain, RequestsDomain, RulesDomain, StateChanged,
     StatusDomain, TrafficDetail, UiOperationEvent, UiState, VpnAction, VpnConfirmation,
+    normalize_js_numbers,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,10 +156,11 @@ impl CoreClient {
                     "payload": payload,
                 });
                 match host_call_with(method, body, opts).await {
-                    Ok(val) => {
+                    Ok(mut val) => {
                         if c_done.inner.disposed.get() {
                             return;
                         }
+                        normalize_js_numbers(&mut val);
                         if let Ok(result) = serde_json::from_value::<CoreResult>(val.clone()) {
                             if result.ok {
                                 cb(Ok(result.data.unwrap_or(Value::Null)));
@@ -183,44 +185,60 @@ impl CoreClient {
         // Subscribe to host push events.
         let c_init = client.clone();
         on_host_event("core.init", move |data| {
-            if !c_init.inner.disposed.get()
-                && let Ok(parsed) = serde_json::from_value::<LaunchParams>(data.clone())
-            {
+            if c_init.inner.disposed.get() {
+                return;
+            }
+            let mut normalized = data.clone();
+            normalize_js_numbers(&mut normalized);
+            if let Ok(parsed) = serde_json::from_value::<LaunchParams>(normalized) {
                 c_init.apply_launch_params(parsed);
             }
         });
 
         let c_prefs = client.clone();
         on_host_event("core.preferences", move |data| {
-            if !c_prefs.inner.disposed.get()
-                && let Ok(prefs) = serde_json::from_value::<Preferences>(data.clone())
-            {
+            if c_prefs.inner.disposed.get() {
+                return;
+            }
+            let mut normalized = data.clone();
+            normalize_js_numbers(&mut normalized);
+            if let Ok(prefs) = serde_json::from_value::<Preferences>(normalized) {
                 c_prefs.inner.preferences.set(prefs);
             }
         });
 
         let c_changed = client.clone();
         on_host_event("core.changed", move |data| {
-            if !c_changed.inner.disposed.get()
-                && let Ok(changed) = serde_json::from_value::<StateChanged>(data.clone())
-            {
+            if c_changed.inner.disposed.get() {
+                return;
+            }
+            let mut normalized = data.clone();
+            normalize_js_numbers(&mut normalized);
+            if let Ok(changed) = serde_json::from_value::<StateChanged>(normalized) {
                 c_changed.inner.domains.changed(changed);
             }
         });
 
         let c_op = client.clone();
         on_host_event("core.operation", move |data| {
-            if !c_op.inner.disposed.get()
-                && let Ok(ev) = serde_json::from_value::<UiOperationEvent>(data.clone())
-            {
+            if c_op.inner.disposed.get() {
+                return;
+            }
+            let mut normalized = data.clone();
+            normalize_js_numbers(&mut normalized);
+            if let Ok(ev) = serde_json::from_value::<UiOperationEvent>(normalized) {
                 c_op.accept_operation(ev);
             }
         });
 
         let c_res = client.clone();
         on_host_event("core.result", move |data| {
-            if !c_res.inner.disposed.get()
-                && let Ok(res) = serde_json::from_value::<CoreResult>(data.clone())
+            if c_res.inner.disposed.get() {
+                return;
+            }
+            let mut normalized = data.clone();
+            normalize_js_numbers(&mut normalized);
+            if let Ok(res) = serde_json::from_value::<CoreResult>(normalized)
                 && res.id == 0
                 && !res.ok
             {
@@ -237,12 +255,14 @@ impl CoreClient {
             if c_fallback.inner.disposed.get() || c_fallback.inner.init_applied.get() {
                 return;
             }
-            if let Ok(val) = host_call("core.init", Value::Null).await
+            if let Ok(mut val) = host_call("core.init", Value::Null).await
                 && !c_fallback.inner.disposed.get()
                 && !c_fallback.inner.init_applied.get()
-                && let Ok(parsed) = serde_json::from_value::<LaunchParams>(val)
             {
-                c_fallback.apply_launch_params(parsed);
+                normalize_js_numbers(&mut val);
+                if let Ok(parsed) = serde_json::from_value::<LaunchParams>(val) {
+                    c_fallback.apply_launch_params(parsed);
+                }
             }
         });
 
@@ -299,10 +319,6 @@ impl CoreClient {
         self.inner.preferences.get()
     }
 
-    pub fn set_preferences_local(&self, prefs: Preferences) {
-        self.inner.preferences.set(prefs);
-    }
-
     pub fn can_scan_qr(&self) -> bool {
         self.inner.can_scan_qr.get()
     }
@@ -354,6 +370,10 @@ impl CoreClient {
 
     pub fn has_warning(&self) -> bool {
         self.inner.warning.with(|(_, s)| !s.is_empty())
+    }
+
+    pub fn warning_seq(&self) -> u64 {
+        self.inner.warning.with_untracked(|(seq, _)| *seq)
     }
 
     pub fn state(&self) -> Option<UiState> {
@@ -428,9 +448,20 @@ impl CoreClient {
         self.inner.error
     }
 
+    pub fn clear_error(&self) {
+        if self.inner.disposed.get() {
+            return;
+        }
+        self.inner.error.update(|(_, msg)| msg.clear());
+    }
+
     pub fn push_error(&self, message: impl AsRef<str>) {
+        if self.inner.disposed.get() {
+            return;
+        }
         let msg = message.as_ref().trim().to_owned();
-        if msg.is_empty() || self.inner.disposed.get() {
+        if msg.is_empty() {
+            self.clear_error();
             return;
         }
         let seq = self.inner.message_seq.get() + 1;
@@ -532,8 +563,145 @@ impl CoreClient {
         self.inner.domains.config_revision()
     }
 
+    pub fn config_revision_untracked(&self) -> u64 {
+        self.inner.domains.config_revision_untracked()
+    }
+
     pub fn latest_revision(&self) -> u64 {
         self.inner.domains.latest_revision()
+    }
+
+    pub fn with_config<R>(&self, f: impl FnOnce(Option<&ConfigDomain>) -> R) -> R {
+        self.inner.domains.with_config(f)
+    }
+
+    pub fn with_config_untracked<R>(&self, f: impl FnOnce(Option<&ConfigDomain>) -> R) -> R {
+        self.inner.domains.with_config_untracked(f)
+    }
+
+    pub fn with_status<R>(&self, f: impl FnOnce(Option<&StatusDomain>) -> R) -> R {
+        self.inner.domains.with_status(f)
+    }
+
+    pub fn with_status_untracked<R>(&self, f: impl FnOnce(Option<&StatusDomain>) -> R) -> R {
+        self.inner.domains.with_status_untracked(f)
+    }
+
+    pub fn with_summary<R>(&self, f: impl FnOnce(Option<&HomeSummary>) -> R) -> R {
+        self.inner.domains.with_summary(f)
+    }
+
+    pub fn with_summary_untracked<R>(&self, f: impl FnOnce(Option<&HomeSummary>) -> R) -> R {
+        self.inner.domains.with_summary_untracked(f)
+    }
+
+    pub fn with_traffic<R>(&self, f: impl FnOnce(Option<&TrafficDetail>) -> R) -> R {
+        self.inner.domains.with_traffic(f)
+    }
+
+    pub fn with_traffic_untracked<R>(&self, f: impl FnOnce(Option<&TrafficDetail>) -> R) -> R {
+        self.inner.domains.with_traffic_untracked(f)
+    }
+
+    pub fn with_profiles<R>(&self, f: impl FnOnce(Option<&ProfilesDomain>) -> R) -> R {
+        self.inner.domains.with_profiles(f)
+    }
+
+    pub fn with_profiles_untracked<R>(&self, f: impl FnOnce(Option<&ProfilesDomain>) -> R) -> R {
+        self.inner.domains.with_profiles_untracked(f)
+    }
+
+    pub fn with_proxies<R>(&self, f: impl FnOnce(Option<&ProxiesDomain>) -> R) -> R {
+        self.inner.domains.with_proxies(f)
+    }
+
+    pub fn with_proxies_untracked<R>(&self, f: impl FnOnce(Option<&ProxiesDomain>) -> R) -> R {
+        self.inner.domains.with_proxies_untracked(f)
+    }
+
+    pub fn with_proxies_group<R>(
+        &self,
+        group_key: &str,
+        f: impl FnOnce(Option<&ProxiesDomain>) -> R,
+    ) -> R {
+        self.inner.domains.with_proxies_group(group_key, f)
+    }
+
+    pub fn with_proxies_group_untracked<R>(
+        &self,
+        group_key: &str,
+        f: impl FnOnce(Option<&ProxiesDomain>) -> R,
+    ) -> R {
+        self.inner
+            .domains
+            .with_proxies_group_untracked(group_key, f)
+    }
+
+    pub fn with_rules<R>(&self, f: impl FnOnce(Option<&RulesDomain>) -> R) -> R {
+        self.inner.domains.with_rules(f)
+    }
+
+    pub fn with_rules_untracked<R>(&self, f: impl FnOnce(Option<&RulesDomain>) -> R) -> R {
+        self.inner.domains.with_rules_untracked(f)
+    }
+
+    pub fn with_providers<R>(&self, f: impl FnOnce(Option<&ProvidersDomain>) -> R) -> R {
+        self.inner.domains.with_providers(f)
+    }
+
+    pub fn with_providers_untracked<R>(&self, f: impl FnOnce(Option<&ProvidersDomain>) -> R) -> R {
+        self.inner.domains.with_providers_untracked(f)
+    }
+
+    pub fn with_geodata<R>(&self, f: impl FnOnce(Option<&GeodataDomain>) -> R) -> R {
+        self.inner.domains.with_geodata(f)
+    }
+
+    pub fn with_geodata_untracked<R>(&self, f: impl FnOnce(Option<&GeodataDomain>) -> R) -> R {
+        self.inner.domains.with_geodata_untracked(f)
+    }
+
+    pub fn with_connections<R>(&self, f: impl FnOnce(Option<&ConnectionsDomain>) -> R) -> R {
+        self.inner.domains.with_connections(f)
+    }
+
+    pub fn with_connections_untracked<R>(
+        &self,
+        f: impl FnOnce(Option<&ConnectionsDomain>) -> R,
+    ) -> R {
+        self.inner.domains.with_connections_untracked(f)
+    }
+
+    pub fn with_requests<R>(&self, f: impl FnOnce(Option<&RequestsDomain>) -> R) -> R {
+        self.inner.domains.with_requests(f)
+    }
+
+    pub fn with_requests_untracked<R>(&self, f: impl FnOnce(Option<&RequestsDomain>) -> R) -> R {
+        self.inner.domains.with_requests_untracked(f)
+    }
+
+    pub fn with_logs<R>(&self, f: impl FnOnce(Option<&LogsDomain>) -> R) -> R {
+        self.inner.domains.with_logs(f)
+    }
+
+    pub fn with_logs_untracked<R>(&self, f: impl FnOnce(Option<&LogsDomain>) -> R) -> R {
+        self.inner.domains.with_logs_untracked(f)
+    }
+
+    pub fn with_dns<R>(&self, f: impl FnOnce(Option<&DnsDomain>) -> R) -> R {
+        self.inner.domains.with_dns(f)
+    }
+
+    pub fn with_dns_untracked<R>(&self, f: impl FnOnce(Option<&DnsDomain>) -> R) -> R {
+        self.inner.domains.with_dns_untracked(f)
+    }
+
+    pub fn with_about<R>(&self, f: impl FnOnce(Option<&AboutDomain>) -> R) -> R {
+        self.inner.domains.with_about(f)
+    }
+
+    pub fn with_about_untracked<R>(&self, f: impl FnOnce(Option<&AboutDomain>) -> R) -> R {
+        self.inner.domains.with_about_untracked(f)
     }
 
     pub fn domain_error(&self, domains: &[DomainName]) -> String {
@@ -552,18 +720,6 @@ impl CoreClient {
         let interests: Vec<DomainInterest> =
             domains.iter().copied().map(DomainInterest::from).collect();
         self.inner.domains.retry(Some(&interests));
-    }
-
-    pub fn retry_all(&self) {
-        self.inner.domains.retry(None);
-    }
-
-    pub fn refresh_domains(&self, domains: &[DomainName]) {
-        if domains.is_empty() {
-            self.retry_all();
-        } else {
-            self.retry_domains(domains);
-        }
     }
 
     fn update_pending(&self) {
@@ -793,18 +949,21 @@ impl CoreClient {
         }
 
         let result: CoreResult = match response {
-            Ok(val) => match serde_json::from_value(val) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    batch(|| {
-                        if id == self.inner.vpn_request_id.get() {
-                            self.inner.vpn_operation.set(None);
-                        }
-                        self.update_pending();
-                    });
-                    return Err(format!("Invalid host response: {e}"));
+            Ok(mut val) => {
+                normalize_js_numbers(&mut val);
+                match serde_json::from_value(val) {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        batch(|| {
+                            if id == self.inner.vpn_request_id.get() {
+                                self.inner.vpn_operation.set(None);
+                            }
+                            self.update_pending();
+                        });
+                        return Err(format!("Invalid host response: {e}"));
+                    }
                 }
-            },
+            }
             Err(err) => {
                 batch(|| {
                     if id == self.inner.vpn_request_id.get() {
@@ -970,11 +1129,13 @@ impl CoreClient {
         payload: Value,
         success: Option<String>,
     ) -> Option<Value> {
+        let warn_before = self.warning_seq();
         match self.send(command, payload).await {
             Ok(data) => {
                 if let Some(msg) = success
                     && !msg.is_empty()
                     && !self.inner.disposed.get()
+                    && self.warning_seq() == warn_before
                 {
                     self.push_notice(msg);
                 }
@@ -995,9 +1156,19 @@ impl CoreClient {
         payload: Value,
         success: Option<String>,
     ) -> Option<T> {
-        let data = self.run_raw(command, payload, success).await?;
+        let warn_before = self.warning_seq();
+        let data = self.run_raw(command, payload, None).await?;
         match serde_json::from_value::<T>(data) {
-            Ok(parsed) => Some(parsed),
+            Ok(parsed) => {
+                if let Some(msg) = success
+                    && !msg.is_empty()
+                    && !self.inner.disposed.get()
+                    && self.warning_seq() == warn_before
+                {
+                    self.push_notice(msg);
+                }
+                Some(parsed)
+            }
             Err(err) => {
                 self.push_error(format!("Invalid response payload: {err}"));
                 None
@@ -1028,6 +1199,8 @@ impl CoreClient {
     }
 }
 
-pub fn domain_phase_is_loading(phase: DomainPhase) -> bool {
-    phase == DomainPhase::Loading
+impl Default for CoreClient {
+    fn default() -> Self {
+        Self::new()
+    }
 }

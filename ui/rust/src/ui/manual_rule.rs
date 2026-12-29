@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
@@ -5,11 +6,13 @@ use serde_json::json;
 
 use crate::model::{DomainInterest, DomainName, ProxyGroup, Rule};
 
-use super::context::{use_app, use_domain_interests};
+use super::context::{use_app, use_domain_interests, use_lifetime};
 use super::controls::{
-    ActionKind, ActionProps, ChoiceOption, DialogProps, FieldProps, TabOption, action_button,
-    action_row, check_box, dialog_modal, segmented_tabs, select_menu, text_field,
+    ActionKind, ActionProps, ChoiceOption, ChoiceRow, DialogProps, FieldProps, SegmentWidth,
+    TabOption, action_button, action_row, check_box, dialog_modal, segmented_tabs, select_menu,
+    text_field,
 };
+use super::icons::IconName;
 use super::page_error::page_error;
 use super::surface::{code_block, hint_text, loading_view};
 use super::tokens::{Palette, radius_lg, spacing};
@@ -58,34 +61,87 @@ impl RuleKind {
 fn first_usable_target(groups: &[ProxyGroup]) -> String {
     groups
         .iter()
-        .find(|g| g.name.to_ascii_uppercase() != "GLOBAL")
+        .find(|g| !g.name.eq_ignore_ascii_case("GLOBAL"))
         .map(|g| g.name.clone())
         .unwrap_or_else(|| "DIRECT".to_owned())
 }
 
-fn find_conflict(rules: &[Rule], preview: &str) -> Option<Rule> {
-    let mut parts = preview.splitn(3, ',');
-    let k = parts.next()?.trim().to_ascii_uppercase();
-    let v = parts.next()?.trim().to_ascii_lowercase();
+fn normalize_ip_cidr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (ip, prefix) = if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+        let ip = ip_part.trim().parse::<IpAddr>().ok()?;
+        let prefix = prefix_part.trim().parse::<u8>().ok()?;
+        let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+        if prefix > max_prefix {
+            return None;
+        }
+        (ip, prefix)
+    } else {
+        let ip = trimmed.parse::<IpAddr>().ok()?;
+        let prefix = if ip.is_ipv4() { 32 } else { 128 };
+        (ip, prefix)
+    };
+    let net = match ip {
+        IpAddr::V4(v4) => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix)
+            };
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
+        }
+        IpAddr::V6(v6) => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix)
+            };
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
+        }
+    };
+    Some(format!("{net}/{prefix}"))
+}
+
+fn normalize_selector_value(kind: RuleKind, raw: &str) -> Option<String> {
+    match kind {
+        RuleKind::Domain => {
+            let v = raw.trim().trim_end_matches('.');
+            if v.is_empty() || v.contains(['/', ',', '\n', '\r']) || v.parse::<IpAddr>().is_ok() {
+                return None;
+            }
+            Some(v.to_ascii_lowercase())
+        }
+        RuleKind::DomainSuffix => {
+            let v = raw.trim().trim_end_matches('.').trim_start_matches('.');
+            if v.is_empty() || v.contains(['/', ',', '\n', '\r']) || v.parse::<IpAddr>().is_ok() {
+                return None;
+            }
+            Some(v.to_ascii_lowercase())
+        }
+        RuleKind::IpCidr => normalize_ip_cidr(raw),
+    }
+}
+
+fn rule_line_selector(line: &str) -> Option<(RuleKind, String)> {
+    let mut parts = line.split(',').map(str::trim);
+    let kind = match parts.next()?.to_ascii_uppercase().as_str() {
+        "DOMAIN" => RuleKind::Domain,
+        "DOMAIN-SUFFIX" => RuleKind::DomainSuffix,
+        "IP-CIDR" | "IP-CIDR6" => RuleKind::IpCidr,
+        _ => return None,
+    };
+    let value = normalize_selector_value(kind, parts.next()?)?;
+    Some((kind, value))
+}
+
+fn find_conflict(rules: &[Rule], kind: RuleKind, raw_value: &str) -> Option<Rule> {
+    let normalized = normalize_selector_value(kind, raw_value)?;
     rules
         .iter()
-        .find(|r| {
-            if r.source != "manual" || !r.enabled {
-                return false;
-            }
-            let mut r_parts = r.line.splitn(3, ',');
-            let rk = r_parts
-                .next()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_ascii_uppercase();
-            let rv = r_parts
-                .next()
-                .map(str::trim)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            rk == k && rv == v
-        })
+        .find(|r| rule_line_selector(&r.line) == Some((kind, normalized.clone())))
         .cloned()
 }
 
@@ -94,6 +150,7 @@ pub fn manual_rule_dialog(
     on_close: Rc<dyn Fn()>,
 ) -> AnyElement {
     let ui = use_app();
+    let alive = use_lifetime();
     let domain_hint = context.as_ref().and_then(|c| c.domain.clone());
     let ip_hint = context.as_ref().and_then(|c| c.destination_ip.clone());
     let conn_id = context.as_ref().and_then(|c| c.connection_id.clone());
@@ -110,17 +167,14 @@ pub fn manual_rule_dialog(
         .or_else(|| ip_hint.clone())
         .unwrap_or_default();
 
-    let baseline = ui
-        .client
-        .state()
-        .map(|s| s.config_revision)
-        .unwrap_or_default();
+    let baseline = ui.client.config_revision();
 
     let kind = signal(initial_kind);
     let value = signal(initial_val);
     let target = signal(String::new());
     let disconnect = signal(true);
     let submitting = signal(false);
+    let save_error = signal(String::new());
 
     use_domain_interests(|| {
         vec![
@@ -134,17 +188,17 @@ pub fn manual_rule_dialog(
         if !target.get().is_empty() {
             return;
         }
-        let Some(st) = ui_tgt.client.state() else {
+        let Some(summary) = ui_tgt.client.domains().summary() else {
             return;
         };
         let proxy_pref = context
             .as_ref()
             .and_then(|c| c.proxy.as_deref())
-            .filter(|p| *p == "DIRECT" || st.proxy_groups.iter().any(|g| g.name == *p));
+            .filter(|p| *p == "DIRECT" || summary.groups.iter().any(|g| g.name == *p));
         target.set(
             proxy_pref
                 .map(ToOwned::to_owned)
-                .unwrap_or_else(|| first_usable_target(&st.proxy_groups)),
+                .unwrap_or_else(|| first_usable_target(&summary.groups)),
         );
     });
 
@@ -168,85 +222,128 @@ pub fn manual_rule_dialog(
     let ui_conf = ui.clone();
     let conflict = computed(move || {
         let r = ui_conf.client.domains().rules()?;
-        find_conflict(&r.rules, &preview.get())
+        find_conflict(&r.rules, kind.get(), &value.get())
     });
 
     let ui_save_check = ui.clone();
-    let baseline_cmp = baseline.clone();
     let can_save = computed(move || {
-        let Some(st) = ui_save_check.client.state() else {
-            return false;
-        };
         ready.get()
+            && ui_save_check.client.domains().has(&[DomainName::Config])
             && !submitting.get()
             && ui_save_check.client.pending() == 0
-            && st.config_revision == baseline_cmp
+            && ui_save_check.client.config_revision() == baseline
             && !value.get().trim().is_empty()
             && !target.get().trim().is_empty()
     });
+
+    let guarded_close: Rc<dyn Fn()> = {
+        let ui_close = ui.clone();
+        let inner_close = on_close.clone();
+        Rc::new(move || {
+            if submitting.get_untracked() || ui_close.client.is_pending("rules.add") {
+                return;
+            }
+            inner_close();
+        })
+    };
 
     let save_action: Rc<dyn Fn()> = {
         let ui_save = ui.clone();
         let on_close_save = on_close.clone();
         let conn_for_save = conn_id.clone();
-        let bl = baseline.clone();
+        let al_save = alive.clone();
         Rc::new(move || {
             if !can_save.get() || submitting.get() {
                 return;
             }
-            submitting.set(true);
+            batch(|| {
+                submitting.set(true);
+                save_error.set(String::new());
+            });
             let ui_run = ui_save.clone();
             let close_cb = on_close_save.clone();
             let cid = conn_for_save.clone();
-            let base_rev = bl.clone();
-            let line = preview.get();
+            let al_run = al_save.clone();
+            let base_rev = baseline;
             let k = kind.get();
+            let match_val = value.get().trim().to_owned();
             let tgt = target.get();
+            let is_conflict = conflict.get_untracked().is_some();
+            let should_close = cid.is_some() && disconnect.get_untracked();
             ui_save.client.spawn_task(async move {
-                let is_conflict = conflict.get().is_some();
-                let should_close = cid.is_some() && disconnect.get();
+                let warn_before = ui_run.client.warning_seq();
                 let res = ui_run
                     .client
-                    .run(
-                        "resources.addRule",
+                    .send(
+                        "rules.add",
                         json!({
-                            "line": line,
-                            "comment": format!("{} -> {}", k.as_str(), tgt),
-                            "baselineRevision": base_rev,
-                            "disconnectConnectionId": if should_close { cid } else { None },
+                            "matchKind": k.as_str(),
+                            "value": match_val,
+                            "target": tgt,
+                            "expectedRevision": base_rev,
+                            "connectionId": if should_close { cid } else { None },
+                            "disconnectAfterSave": should_close,
                         }),
                     )
                     .await;
+                if !al_run.get() {
+                    return;
+                }
                 submitting.set(false);
-                if res.is_some() {
-                    if !ui_run.client.has_error() && !ui_run.client.has_warning() {
-                        ui_run.client.push_notice(if is_conflict {
-                            ui_run.tr("已更新规则目标", "Updated existing rule target")
-                        } else {
-                            ui_run.tr("已保存手写规则", "Saved manual rule")
-                        });
+                match res {
+                    Ok(val) => {
+                        let close_err = val
+                            .get("connectionCloseError")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(err_msg) = close_err {
+                            ui_run.client.push_warning(err_msg);
+                        } else if ui_run.client.warning_seq() == warn_before {
+                            let mutation_kind = val
+                                .pointer("/applied/mutation/kind")
+                                .and_then(|v| v.as_str());
+                            let updated = match mutation_kind {
+                                Some("updated" | "reenabled" | "unchanged") => true,
+                                Some("added") => false,
+                                _ => is_conflict,
+                            };
+                            ui_run.client.push_notice(if updated {
+                                ui_run.tr("已更新规则目标", "Updated existing rule target")
+                            } else {
+                                ui_run.tr("已保存手写规则", "Saved manual rule")
+                            });
+                        }
+                        close_cb();
                     }
-                    close_cb();
+                    Err(err) => {
+                        save_error.set(err);
+                    }
                 }
             });
         })
     };
 
+    let ui_cancel = ui.clone();
+    let close_cancel = guarded_close.clone();
     let ui_f = ui.clone();
-    let close_cancel = on_close.clone();
     let save_btn_cb = save_action.clone();
     let footer = action_row(vec![
-        action_button(ActionProps {
-            id: None,
-            label: ui_f.tr("取消", "Cancel"),
-            kind: ActionKind::Secondary,
-            disabled: submitting.get(),
-            on_press: close_cancel,
-            ..Default::default()
-        }),
+        dynamic(move || {
+            let busy = submitting.get() || ui_cancel.client.is_pending("rules.add");
+            action_button(ActionProps {
+                id: None,
+                label: ui_cancel.tr("取消", "Cancel"),
+                kind: ActionKind::Secondary,
+                disabled: busy,
+                on_press: close_cancel.clone(),
+                ..Default::default()
+            })
+        })
+        .into_element(),
         dynamic(move || {
             let enabled = can_save.get();
-            let busy = submitting.get() || ui_f.client.is_pending("resources.addRule");
+            let busy = submitting.get() || ui_f.client.is_pending("rules.add");
             let scb = save_btn_cb.clone();
             action_button(ActionProps {
                 id: None,
@@ -256,6 +353,7 @@ pub fn manual_rule_dialog(
                     ui_f.tr("保存规则", "Save rule")
                 },
                 kind: ActionKind::Primary,
+                icon: Some(IconName::Save),
                 loading: busy,
                 disabled: !enabled || busy,
                 on_press: scb,
@@ -269,7 +367,6 @@ pub fn manual_rule_dialog(
     let domain_h2 = domain_hint.clone();
     let ip_h2 = ip_hint.clone();
     let conn_2 = conn_id.clone();
-    let base_2 = baseline.clone();
     let save_submit = save_action.clone();
 
     let body = dynamic(move || {
@@ -305,7 +402,7 @@ pub fn manual_rule_dialog(
         let summary = ui_body.client.domains().summary().unwrap_or_default();
         let mut tgt_opts = vec![ChoiceOption::simple("DIRECT", "DIRECT")];
         for g in &summary.groups {
-            if g.name.to_ascii_uppercase() != "GLOBAL" {
+            if !g.name.eq_ignore_ascii_case("GLOBAL") {
                 tgt_opts.push(ChoiceOption::simple(g.name.clone(), g.name.clone()));
             }
         }
@@ -321,21 +418,23 @@ pub fn manual_rule_dialog(
             move || kind.get().as_str().to_owned(),
             move |next| {
                 let k = RuleKind::from_str(&next);
-                kind.set(k);
-                if k == RuleKind::IpCidr
-                    && let Some(ref ip) = i_h
-                {
-                    value.set(ip.clone());
-                } else if k != RuleKind::IpCidr
-                    && let Some(ref d) = d_h
-                {
-                    value.set(d.clone());
-                }
+                batch(|| {
+                    kind.set(k);
+                    save_error.set(String::new());
+                    if k == RuleKind::IpCidr
+                        && let Some(ref ip) = i_h
+                    {
+                        value.set(ip.clone());
+                    } else if k != RuleKind::IpCidr
+                        && let Some(ref d) = d_h
+                    {
+                        value.set(d.clone());
+                    }
+                });
             },
             None,
             submitting.get(),
-            None,
-            false,
+            SegmentWidth::Full,
             false,
         );
 
@@ -347,6 +446,12 @@ pub fn manual_rule_dialog(
             "203.0.113.1/32".to_owned()
         } else {
             "example.com".to_owned()
+        });
+        fp.on_change = Rc::new(move |next| {
+            batch(|| {
+                value.set(next);
+                save_error.set(String::new());
+            });
         });
         let ss = save_submit.clone();
         fp.on_submit = Some(Rc::new(move || {
@@ -362,7 +467,12 @@ pub fn manual_rule_dialog(
             move || target.get(),
             tgt_opts,
             submitting.get(),
-            move |next| target.set(next),
+            move |next| {
+                batch(|| {
+                    target.set(next);
+                    save_error.set(String::new());
+                });
+            },
         );
 
         let preview_card = view()
@@ -409,7 +519,7 @@ pub fn manual_rule_dialog(
         let non_rule_hint = when(
             {
                 let u = ui_body.clone();
-                move || u.client.state().is_some_and(|s| s.mode != "rule")
+                move || u.client.config().is_some_and(|c| c.mode != "rule")
             },
             {
                 let u = ui_body.clone();
@@ -445,20 +555,16 @@ pub fn manual_rule_dialog(
                 None,
                 move || disconnect.get(),
                 submitting.get(),
-                false,
-                false,
+                ChoiceRow::Plain,
                 move |next| disconnect.set(next),
             ));
         }
 
         let ui_rev = ui_body.clone();
-        let b2 = base_2.clone();
         col = col.child(when(
             move || {
-                ui_rev
-                    .client
-                    .state()
-                    .is_some_and(|s| s.config_revision != b2)
+                ui_rev.client.domains().has(&[DomainName::Config])
+                    && ui_rev.client.config_revision() != baseline
             },
             {
                 let u = ui_body.clone();
@@ -474,11 +580,10 @@ pub fn manual_rule_dialog(
             },
         ));
 
-        let ui_err = ui_body.clone();
-        col = col.child(when(move || ui_err.client.has_error(), {
-            let u = ui_body.clone();
-            move || page_error(Some("manual-rule-save-error"), u.client.error_text(), true)
-        }));
+        col = col.child(when(
+            move || !save_error.get().is_empty(),
+            move || page_error(Some("manual-rule-save-error"), save_error.get(), true),
+        ));
 
         col.into_element()
     });
@@ -489,7 +594,7 @@ pub fn manual_rule_dialog(
             "规则保存在配置中，优先于订阅规则匹配。",
             "Saved in configuration and evaluated before subscription rules.",
         )),
-        on_close,
+        on_close: guarded_close,
         footer: Some(footer),
         content: vec![body.into_element()],
     })

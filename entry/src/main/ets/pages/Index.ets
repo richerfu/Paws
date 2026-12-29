@@ -55,7 +55,7 @@ struct Index {
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Top }) {
       ContentSlot(this.surface.content)
       if (this.loadFailed) {
         Column({ space: 16 }) {
@@ -72,10 +72,16 @@ struct Index {
       }
       if (BuildProfile.DEBUG && this.loadError.length > 0) {
         Text(this.loadError)
-          .padding(20)
+          .id("paws-load-error")
+          .fontSize(13)
           .fontColor("#b42318")
           .backgroundColor("#fff4ed")
-          .id("paws-load-error");
+          .border({ width: 1, color: "#f9d0c4", radius: 12 })
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .margin({ left: 16, right: 16, top: 52 })
+          .maxLines(4)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onClick((): void => { this.loadError = ""; });
       }
     }
     .height("100%")
