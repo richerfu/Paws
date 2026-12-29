@@ -75,7 +75,7 @@ pub async fn send_platform_vpn_handoff(
     tokio::task::spawn_blocking(move || {
         let pending_attempt_id = attempt_id.clone();
         let core = paws_core::shared_core();
-        vpn_handoff::send(ashmem_fd, notification_fd, attempt_id, options_json, || {
+        vpn_handoff::send(ashmem_fd, attempt_id, options_json, || {
             core.validate_platform_vpn_start_request(
                 ashmem_fd,
                 notification_fd,
@@ -96,17 +96,8 @@ pub async fn receive_and_attach_platform_vpn_handoff(token: String) -> Result<St
         .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))?
         .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))?;
     let core = paws_core::shared_core();
-    core.validate_platform_vpn_start_request(
-        received.ashmem.as_raw_fd(),
-        received.notification.as_raw_fd(),
-        &received.payload.attempt_id,
-    )
-    .map_err(to_napi_error)?;
-    core.attach_platform_shared_memory(
-        received.ashmem.as_raw_fd(),
-        received.notification.as_raw_fd(),
-    )
-    .map_err(to_napi_error)?;
+    core.attach_platform_vpn_handoff(received.ashmem.as_raw_fd(), &received.payload.attempt_id)
+        .map_err(to_napi_error)?;
     serde_json::to_string(&received.payload)
         .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
 }

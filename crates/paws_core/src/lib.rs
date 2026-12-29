@@ -1299,6 +1299,24 @@ impl CoreHandle {
     ) -> Result<(), PawsError> {
         let platform = platform_ipc::PlatformIpc::attach_vpn_raw(ashmem_fd, notification_fd)
             .map_err(platform_ipc_error)?;
+        self.install_vpn_ipc(platform)
+    }
+
+    /// Validate the native handoff against the journal and shared UI lane
+    /// before replacing any existing VPN binding.
+    pub fn attach_platform_vpn_handoff(
+        &self,
+        ashmem_fd: i32,
+        attempt_id: &str,
+    ) -> Result<(), PawsError> {
+        self.validate_platform_owner_journal_for_want(attempt_id)?;
+        let platform =
+            platform_ipc::PlatformIpc::attach_vpn_memory(ashmem_fd).map_err(platform_ipc_error)?;
+        Self::check_platform_start(&platform, attempt_id)?;
+        self.install_vpn_ipc(platform)
+    }
+
+    fn install_vpn_ipc(&self, platform: Arc<platform_ipc::PlatformIpc>) -> Result<(), PawsError> {
         let previous = {
             let mut slot = self
                 .platform_ipc
@@ -1338,6 +1356,13 @@ impl CoreHandle {
         self.validate_platform_owner_journal_for_want(attempt_id)?;
         let platform = platform_ipc::PlatformIpc::attach_vpn_raw(ashmem_fd, notification_fd)
             .map_err(platform_ipc_error)?;
+        Self::check_platform_start(&platform, attempt_id)
+    }
+
+    fn check_platform_start(
+        platform: &platform_ipc::PlatformIpc,
+        attempt_id: &str,
+    ) -> Result<(), PawsError> {
         let envelope = platform
             .read_remote()
             .map_err(platform_ipc_error)?
