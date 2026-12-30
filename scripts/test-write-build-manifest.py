@@ -122,7 +122,7 @@ class ManifestTests(unittest.TestCase):
             'hostModel': 'pure-rust-nsh-0.11',
             'harmonyos': harmonyos,
             'nshCore': {'name': 'nsh-core', 'version': '0.11.0', 'source': 'crates.io'},
-            'pawsUi': {'name': 'paws-nsh', 'version': '2.0.0', 'worktreeSha256': 'f' * 64, 'fileCount': 38},
+            'pawsUi': {'name': 'paws-nsh', 'version': '2.1.0', 'worktreeSha256': 'f' * 64, 'fileCount': 38},
             'runnerManifestSha256': 'c' * 64,
             'runnerLockSha256': 'a' * 64,
             'uiLockSha256': 'b' * 64,

@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 — 2026-12-30
 
+- Migrate the Paws UI to pure Rust on NSH 0.11 with fine-grained reactive
+  rendering, virtualized rule/activity/log lists, adaptive Phone, Pad and PC
+  layouts, smooth throughput plots, mobile capsule toasts, and unified scoped
+  error handling.
+- Add per-profile network, DNS, rule, and JavaScript/QuickJS script overrides
+  with safe preview, validation, and runtime YAML generation.
+- Add per-subscription EasyTier mesh routing and HarmonyOS system VPN
+  coexistence (`MeshBridge`), forwarding paired EasyTier TCP, UDP, ICMP echo,
+  and Magic DNS traffic through the active VPN session.
+- Harden sing-box DNS wildcard domain translation (`+.` / `*.` to `domain_suffix`),
+  MeshBridge socket lifecycle, and cold-start EasyTier pairing notifications.
 - Upgrade meow-rs to 0.34.1 and raise the minimum Rust version to 1.91.
 - Restore the Paws product name and 1.2.0 application version metadata.
 - Reintegrate multi-engine settings, connection diagnostics, automatic recovery,

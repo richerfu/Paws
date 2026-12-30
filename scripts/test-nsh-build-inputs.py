@@ -53,7 +53,7 @@ class SourceIdentityTests(unittest.TestCase):
                 },
                 {
                     'name': 'paws-nsh',
-                    'version': '2.0.0',
+                    'version': '2.1.0',
                     'source': None,
                     'manifest_path': str(self.ui / 'Cargo.toml'),
                 },

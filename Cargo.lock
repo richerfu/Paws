@@ -2647,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "paws_app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "paws_core",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "paws_core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "paws_engine"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "paws_model",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "paws_engine_go"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "paws_engine_meow"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "paws_model"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2774,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "paws_profile"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "paws_ui"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "libc",
  "napi-build-ohos",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "paws_vpn"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "futures",
