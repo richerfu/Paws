@@ -457,7 +457,7 @@ fn settings_tab_shows_live_trailing_descriptions_and_navigates() {
         "连通检测与恢复",
         "本地与 WebDAV",
         "订阅格式与规则",
-        "v2.0.0",
+        "v2.1.0",
     ] {
         app.wait_for(summary).unwrap();
     }

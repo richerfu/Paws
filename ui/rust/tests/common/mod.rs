@@ -107,7 +107,7 @@ impl Default for MockHostState {
                 }
             }),
             summary: json!({
-                "appVersion": "2.0.0",
+                "appVersion": "2.1.0",
                 "profileCount": 2,
                 "activeProfileName": "Alpha Sub",
                 "globalNodeCount": 3,
@@ -330,8 +330,8 @@ impl Default for MockHostState {
             }),
             about: json!({
                 "about": {
-                    "appVersion": "2.0.0",
-                    "coreVersion": "2.0.0",
+                    "appVersion": "2.1.0",
+                    "coreVersion": "2.1.0",
                     "meowRsVersion": "0.1.0",
                     "mihomoVersion": "1.10.0",
                     "singBoxVersion": "1.13.21",
